@@ -52,7 +52,7 @@ export default function HomePage() {
           <div className="landscape" aria-hidden="true">
             <img alt="" width="2172" height="724" src="/valley-1500.webp"
               srcSet="/valley-840.webp 840w, /valley-1500.webp 1500w, /valley-2172.webp 2172w"
-              sizes="(max-width: 840px) 840px, 100vw" />
+              sizes="(max-width: 640px) 100vw, (max-width: 840px) 840px, 100vw" />
           </div>
         </>
       )}
@@ -64,6 +64,7 @@ function CrawlForm({ initial = "", onIndexed }: {
   initial?: string;
   onIndexed: (result: CrawlApiResponse) => void;
 }) {
+  const [ready, setReady] = useState(false);
   const [url, setUrl] = useState(initial);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -72,6 +73,7 @@ function CrawlForm({ initial = "", onIndexed }: {
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    setReady(true);
     const dialog = input.current?.closest("dialog");
     const cancel = () => request.current?.abort();
     dialog?.addEventListener("close", cancel);
@@ -110,11 +112,11 @@ function CrawlForm({ initial = "", onIndexed }: {
           <input type="url" ref={input} value={url} onChange={event => {
             setUrl(event.target.value);
             setError("");
-          }} readOnly={pending} required autoCapitalize="none" spellCheck={false}
+          }} readOnly={pending} aria-invalid={error && !webUrl(url) ? true : undefined} required autoCapitalize="none" spellCheck={false}
             aria-label="Website URL to crawl" aria-describedby={error ? "crawl-error" : "limits"}
             placeholder="https://example.com" />
         </label>
-        <button className="primary" type="submit" disabled={pending} aria-busy={pending}>
+        <button className="primary" type="submit" disabled={!ready || pending} aria-busy={pending}>
           {pending ? "Crawling…" : initial ? "Replace site" : "Crawl site"}
           <Icon name={pending ? "loading" : "arrow"} size={20} />
         </button>
