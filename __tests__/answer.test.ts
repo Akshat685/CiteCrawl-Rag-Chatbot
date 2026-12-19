@@ -23,7 +23,7 @@ describe("client answer protocol", () => {
     const updates: string[] = [];
     const result = await readAnswer(new Response(body), text => updates.push(text));
     expect(updates).toEqual(["Café","Café guide"]);
-    expect(result).toEqual({answer:"Café guide", sources:[source]});
+    expect(result).toEqual({answer:"Café guide", sources:[{...source, number:1}]});
   });
 
   it.each(["data: {", 'data: {"type":"error"}', 'data: {"type":"token","content":"partial"}'])(

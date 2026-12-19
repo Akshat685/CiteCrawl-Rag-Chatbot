@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import dynamic from "next/dynamic";
+import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import type { ChatApiResponse, CrawlApiResponse } from "@/lib/types";
 import { ask, failure } from "./api-client";
 import { Icon } from "./icons";
 
 type Exchange = ChatApiResponse & { question: string; error?: string };
+const Answer = dynamic(() => import("./answer"), {
+  loading: () => <p>Formatting answer…</p>
+});
 
 export function Conversation({ index, onReplace }: {
   index: CrawlApiResponse;
@@ -19,7 +23,10 @@ export function Conversation({ index, onReplace }: {
 
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => {
-    if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
+    const thread = log.current;
+    const latest = thread?.lastElementChild;
+    // Keep the beginning of a long response in view while it streams.
+    if (thread && latest instanceof HTMLElement && follow.current) thread.scrollTop = latest.offsetTop;
   }, [turns]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -92,18 +99,25 @@ export function Conversation({ index, onReplace }: {
   );
 }
 
-function ExchangeView({ turn, streaming }: { turn: Exchange; streaming: boolean }) {
+const ExchangeView = memo(function ExchangeView({ turn, streaming }: { turn: Exchange; streaming: boolean }) {
   return (
     <article>
+      <div className="turn-label">Your question</div>
       <h2>{turn.question}</h2>
-      <p className={streaming ? "answer streaming" : "answer"}>{turn.answer || (streaming ? "Reading passages…" : "")}</p>
-      {turn.answer && !streaming && !turn.error && <CopyAnswer text={turn.answer} />}
+      <div className="row answer-heading">
+        <span className="turn-label"><Icon name="book" size={17} />Answer</span>
+        {turn.answer && !streaming && !turn.error && <CopyAnswer text={turn.answer} />}
+      </div>
+      <div className={streaming ? "answer streaming" : "answer"}>
+        {turn.answer ? <Answer text={turn.answer} sources={turn.sources} /> : streaming && "Reading passages…"}
+      </div>
       {turn.error && <p className="notice" role="alert">{turn.error}</p>}
       {turn.sources.length > 0 && (
         <section className="sources">
-          <h3>Sources</h3>
-          {turn.sources.map(({url, title, excerpt}, i) => (
-            <div key={url + i}>
+          <h3 className="turn-label">Sources</h3>
+          {turn.sources.map(({url, title, excerpt, number}, i) => (
+            <div className="source-row" key={url + i}>
+              <span className="source-number">Source {number ?? i + 1}</span>
               <a href={url} target="_blank" rel="noopener noreferrer">{title || url}<Icon name="external" size={16} /></a>
               {excerpt && (
                 <details>
@@ -117,7 +131,7 @@ function ExchangeView({ turn, streaming }: { turn: Exchange; streaming: boolean 
       )}
     </article>
   );
-}
+});
 
 function CopyAnswer({ text }: { text: string }) {
   const [feedback, setFeedback] = useState("");

@@ -99,7 +99,8 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Build context + sources with excerpts (Item 10) ──────────
-    const sourcesByUrl = new Map<string, Source>();
+    const sourceNumbers = new Map<string, number>();
+    const sources: Source[] = [];
     const contextParts: string[] = [];
 
     for (let i = 0; i < matches.length; i++) {
@@ -108,8 +109,12 @@ export async function POST(request: NextRequest) {
         ? match.chunk.text.slice(0, 300) + "…"
         : match.chunk.text;
 
-      if (!sourcesByUrl.has(match.chunk.url)) {
-        sourcesByUrl.set(match.chunk.url, {
+      // Multiple retrieved passages can belong to one page in the source list.
+      let number = sourceNumbers.get(match.chunk.url);
+      if (number === undefined) {
+        number = sources.length + 1;
+        sourceNumbers.set(match.chunk.url, number);
+        sources.push({
           url: match.chunk.url,
           title: match.chunk.title,
           excerpt
@@ -118,7 +123,7 @@ export async function POST(request: NextRequest) {
 
       contextParts.push(
         [
-          `SOURCE ${i + 1}`,
+          `SOURCE ${number}`,
           `URL: ${match.chunk.url}`,
           `Title: ${match.chunk.title}`,
           `Chunk: ${match.chunk.chunkIndex}`,
@@ -130,7 +135,6 @@ export async function POST(request: NextRequest) {
     }
 
     const context = contextParts.join("\n\n---\n\n");
-    const sources = [...sourcesByUrl.values()];
 
     // ── Stream the LLM response (Item 9) ──────────────────────────
     const client = getOpenAIClient();
@@ -149,7 +153,9 @@ export async function POST(request: NextRequest) {
                 "Answer only from the provided website excerpts.",
                 "Do not use outside knowledge.",
                 "If the answer is missing, say so clearly.",
-                "Cite sources using the provided source URLs.",
+                "Start with a direct answer. When comparing pages, use a short bullet list with bold page names.",
+                "Cite supporting pages inline as [Source 1], [Source 2], etc., using the exact SOURCE numbers provided.",
+                "Do not repeat URLs or add a bibliography. The interface links each citation to its page.",
                 "Keep the answer concise and useful."
               ].join("\n")
             },

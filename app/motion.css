@@ -4,7 +4,7 @@
   summary:hover, .sources a:hover { color: var(--focus); }
 }
 button:active:not(:disabled), .primary:active:not(:disabled) { box-shadow: inset 0 0 0 2px currentColor; }
-.answer-tools { display: flex; justify-content: flex-start; margin-top: 6px; color: var(--muted); }
+.answer-tools { color: var(--muted); }
 .streaming::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: middle; background: var(--accent); }
 
 @keyframes arrive {

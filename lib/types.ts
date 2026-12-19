@@ -47,6 +47,8 @@ export type RetrievalMatch = {
 };
 
 export type Source = {
+  /** Preserve the original citation number if an unsafe link was omitted. */
+  number?: number;
   url: string;
   title: string;
   /** The relevant passage that was used to answer. Optional for backward compat. */
