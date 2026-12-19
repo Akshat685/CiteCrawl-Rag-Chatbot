@@ -97,6 +97,7 @@ function ExchangeView({ turn, streaming }: { turn: Exchange; streaming: boolean 
     <article>
       <h2>{turn.question}</h2>
       <p className={streaming ? "answer streaming" : "answer"}>{turn.answer || (streaming ? "Reading passages…" : "")}</p>
+      {turn.answer && !streaming && !turn.error && <CopyAnswer text={turn.answer} />}
       {turn.error && <p className="notice" role="alert">{turn.error}</p>}
       {turn.sources.length > 0 && (
         <section className="sources">
@@ -115,5 +116,32 @@ function ExchangeView({ turn, streaming }: { turn: Exchange; streaming: boolean 
         </section>
       )}
     </article>
+  );
+}
+
+function CopyAnswer({ text }: { text: string }) {
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(""), 3000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setFeedback("Copied");
+    } catch {
+      setFeedback("Copy unavailable. Select the text to copy it.");
+    }
+  }
+
+  return (
+    <div className="answer-tools">
+      <button className="quiet" onClick={copy}>
+        <Icon name={feedback === "Copied" ? "check" : "copy"} size={16} />
+        <span aria-live="polite">{feedback || "Copy answer"}</span>
+      </button>
+    </div>
   );
 }

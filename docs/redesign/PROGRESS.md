@@ -6,7 +6,7 @@ Local branch `redesign/frontend-v2`. Gates are checked after reviewing coverage 
 - [x] 03 System and architecture
 - [x] 04 Shell and shared controls
 - [x] 05 Page and conversation
-- [ ] 06 Motion and feedback
+- [x] 06 Motion and feedback
 - [ ] 07 3D decision
 - [ ] 08 Responsive refinement
 - [ ] 09 Performance and accessibility

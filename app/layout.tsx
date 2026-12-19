@@ -6,6 +6,7 @@ import "@fontsource-variable/dm-sans/wght.css";
 import "./globals.css";
 import "./tokens.css";
 import "./shell.css";
+import "./motion.css";
 
 export const metadata: Metadata = {
   title: "CiteCrawl — Chat with any Website",
