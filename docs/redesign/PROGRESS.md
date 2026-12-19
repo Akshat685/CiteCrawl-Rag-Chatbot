@@ -2,7 +2,7 @@
 Local branch `redesign/frontend-v2`. Gates are checked after reviewing coverage and building. See INVENTORY and QA for scope and exceptions.
 
 - [x] 01 Baseline and inventory
-- [ ] 02 Research and direction
+- [x] 02 Research and direction
 - [ ] 03 System and architecture
 - [ ] 04 Shell and shared controls
 - [ ] 05 Page and conversation
