@@ -56,7 +56,7 @@ export function Header() {
           <li><strong>Wait for the index</strong>Up to 10 pages are split into searchable passages. Requests are spaced out to reduce load on the site.</li>
           <li><strong>Ask and verify</strong>Ask about the indexed text. Check cited excerpts and open the original pages to verify the answer.</li>
         </ol>
-        <footer>Built with Next.js · Gemini · RAG pipeline</footer>
+        <footer>Built with Next.js · Gemini API · RAG pipeline</footer>
       </dialog>
       {analytics && <Analytics />}
     </>
