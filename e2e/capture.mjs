@@ -16,7 +16,7 @@ try {
       await page.waitForTimeout(850);
       await page.screenshot({path:dir+"/"+width+"-"+name+".jpg",quality:90, fullPage:true});
     };
-    await page.goto(process.env.BASE_URL || "http://127.0.0.1:3210/",{waitUntil:"domcontentloaded"});
+    await page.goto(process.env.BASE_URL || "http://127.0.0.1:3210/",{waitUntil:"networkidle"});
     await shot("home");
     console.log(width,await page.evaluate(()=>performance.getEntriesByType("resource").filter(r=>r.name.includes("/_next/static/")).reduce((a,r)=>a+r.encodedBodySize,0)));
     // Deterministic test data only. No crawler or model calls in screenshot runs.
@@ -44,7 +44,7 @@ try {
     await shot("waiting");
     finish();
     await page.getByText("Field guide",{exact:true}).waitFor();
-    await page.getByText(/excerpt/i).first().click();
+    await page.getByText(/^excerpt$/i).first().click();
     await shot("sources");
     await page.reload({waitUntil:"networkidle"});
     await page.route("**/api/crawl",route=>route.fulfill({status:400,json:{error:"Crawl completed, but no useful text chunks were found."}}));
@@ -52,7 +52,7 @@ try {
     await input.press("Enter");
     await page.getByText(/no useful text/).first().waitFor();
     await shot("error");
-    await page.goto(new URL("/missing",page.url()).href,{waitUntil:"domcontentloaded"});
+    await page.goto(new URL("/missing",page.url()).href,{waitUntil:"networkidle"});
     await shot("404");
   }));
 } finally { await browser.close(); }

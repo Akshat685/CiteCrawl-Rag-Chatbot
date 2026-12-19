@@ -9,7 +9,10 @@
     "typecheck": "tsc --noEmit",
     "eval": "tsx eval/run.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "node e2e/layout.mjs && node e2e/journeys.mjs chromium",
+    "test:browsers": "node e2e/journeys.mjs",
+    "capture": "node e2e/capture.mjs after"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "5.3.1",

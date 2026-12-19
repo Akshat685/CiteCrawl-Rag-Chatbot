@@ -10,6 +10,6 @@ Local branch `redesign/frontend-v2`. Gates are checked after reviewing coverage 
 - [x] 07 3D decision
 - [x] 08 Responsive refinement
 - [x] 09 Performance and accessibility
-- [ ] 10 Browser verification
+- [x] 10 Browser verification
 - [ ] 11 Review passes
 - [ ] 12 Production delivery
