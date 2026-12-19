@@ -12,4 +12,4 @@ Local branch `redesign/frontend-v2`. Gates are checked after reviewing coverage 
 - [x] 09 Performance and accessibility
 - [x] 10 Browser verification
 - [x] 11 Review passes
-- [ ] 12 Production delivery
+- [x] 12 Production delivery

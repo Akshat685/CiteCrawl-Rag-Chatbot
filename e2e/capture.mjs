@@ -56,4 +56,3 @@ try {
     await shot("404");
   }));
 } finally { await browser.close(); }
-
