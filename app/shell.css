@@ -1,0 +1,75 @@
+body {
+  min-height: 100vh;
+  min-height: 100svh;
+  background: var(--paper);
+  font: 400 1rem/1.5 var(--sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+}
+::selection { background: var(--focus); color: var(--paper); }
+svg { flex-shrink: 0; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+button, .primary, summary {
+  font-size: var(--small);
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 44px;
+}
+button, .primary, .wordmark, .masthead, .row {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+button, .primary {
+  justify-content: center;
+  min-width: 44px;
+  border-radius: var(--corner);
+}
+.primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  padding: 0 1.5rem;
+  min-height: 52px;
+  font-size: 1rem;
+  gap: 12px;
+  box-shadow: inset 0 1px #ffffff30, 0 2px 4px #78361917;
+}
+button:disabled { cursor: default; background: var(--tint); color: var(--muted); box-shadow: none; }
+button[aria-busy=true] { cursor: progress; }
+.quiet { padding: 0 10px; }
+.masthead {
+  padding: max(20px, env(safe-area-inset-top)) max(var(--gutter),env(safe-area-inset-right)) 20px max(var(--gutter),env(safe-area-inset-left));
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.wordmark { margin-right: auto; font-size: 1.55rem; font-weight: 750; letter-spacing: -.05em; }
+.wordmark svg { color: var(--accent); }
+.divider { height: 20px; width: 1px; background: var(--line); }
+.row { justify-content: space-between; flex-wrap: wrap; }
+dialog {
+  width: min(30rem, 94vw);
+  max-height: 88dvh;
+  margin: auto;
+  padding: clamp(18px, 5vw, 32px);
+  border-radius: var(--panel);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+dialog::backdrop { background: #0d1b19a6; }
+dialog ol { list-style: decimal; padding-inline-start: 1.25rem; }
+dialog li, dialog footer { margin-top: 20px; color: var(--muted); }
+dialog strong { color: var(--ink); display: block; }
+dialog footer { border-top: 1px solid var(--line); padding-top: 16px; font-size: var(--small); }
+dialog h2, .recovery h1 { font: 500 2rem/1.2 var(--serif); letter-spacing: -.035em; }
+.recovery { flex: 1; display: grid; place-content: center; justify-items: center; gap: 24px; text-align: center; padding: var(--gutter); }
+@media (max-width: 640px) {
+  .masthead { padding-block: max(10px, env(safe-area-inset-top)) 10px; gap: 2px; }
+  .wordmark { font-size: 1.25rem; gap: 4px; }
+  .wordmark svg { width: 29px; }
+  .help { font-size: .8125rem; padding: 0 6px; }
+  .help svg, .divider { display: none; }
+}
