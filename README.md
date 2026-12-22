@@ -1,171 +1,223 @@
-# Chat with a Website — Crawl + RAG
+# CiteCrawl
 
-You give it a URL. It crawls the site, pulls out the readable text, builds a searchable index using embeddings, and lets you ask questions about what it found. Answers come with links back to the source pages so you can verify them yourself.
+Chat with the content of a website using a small, source-grounded retrieval-augmented generation (RAG) pipeline.
 
-The interesting part isn't the chat box — it's the pipeline underneath: scoped crawling, polite fetching, boilerplate stripping, chunking, vector search, and making sure the model only says things it can actually back up.
+Enter a URL, crawl a bounded set of same-host pages, extract the readable content, create embeddings, and ask questions about the indexed site. Answers stream into the chat UI and include links and expandable excerpts from the retrieved pages.
+
+## What it does
+
+- Crawls up to **10 pages** by default, with a maximum depth of **2**.
+- Stays on the starting hostname and normalizes URLs to avoid duplicate requests.
+- Reads `robots.txt` and applies the site's crawl delay, never using less than the default **700 ms** delay.
+- Fetches HTML only, with a **12-second** page timeout.
+- Removes common boilerplate such as navigation, footers, forms, ads, cookie banners, and social-sharing elements.
+- Splits useful page text into overlapping **850-word** chunks with **120 words** of overlap.
+- Embeds chunks with Gemini through its OpenAI-compatible API.
+- Retrieves the top **5** chunks using cosine similarity.
+- Prompts Gemini to answer only from the retrieved excerpts.
+- Streams chat tokens over Server-Sent Events (SSE).
+- Suppresses source links when the answer indicates that the information was not found.
+- Retries transient Gemini `429` and `503` failures with exponential backoff.
+- Applies in-memory rate limits: **5 crawls/minute/IP** and **20 chat requests/minute/IP**.
 
 ## Tech stack
 
-- **Frontend:** Next.js App Router + React + TypeScript
-- **Backend:** Next.js API routes on Node.js
-- **Styling:** Tailwind CSS
-- **HTML parsing:** Cheerio
-- **robots.txt:** robots-parser
-- **LLM + Embeddings:** OpenAI SDK pointed at Google's Gemini via their OpenAI-compatible endpoint
-- **Vector store:** In-memory cosine similarity (no database needed)
+- **Next.js 16** App Router with Node.js API routes
+- **React 18** and TypeScript
+- **Tailwind CSS** plus a custom dark glass/plasma design system
+- **Cheerio** for server-side HTML parsing
+- **robots-parser** for `robots.txt`
+- **OpenAI SDK** configured for Google's Gemini OpenAI-compatible endpoint
+- **In-memory vector store** using cosine similarity
+- **Vitest** for unit tests
+- **Docker** multi-stage production image with Next.js standalone output
 
-## Requirements Met
+## Requirements
 
-This project implements all core requirements from the assignment prompt:
-- **Scoped crawling:** Crawls strictly within the same hostname, enforcing max page (10) and depth (2) limits so it doesn't wander the internet.
-- **Polite fetching:** Respects `robots.txt` rules and enforces a 700ms crawl delay between requests to avoid hammering the site.
-- **Searchable index:** Extracts text, chunks it, embeds it, and stores it in a fast in-memory vector store for cosine-similarity search.
-- **Chat interface:** A clean UI to ask questions and get answers grounded only in the retrieved excerpts.
-- **Source citations:** Every answer includes direct links back to the exact pages the information was pulled from.
-- **Anti-hallucination:** If the site doesn't contain the answer, the model explicitly says so, and misleading source links are suppressed.
+- Node.js 22 or newer is recommended (the Docker image uses `node:22-alpine`)
+- npm
+- A Gemini API key with access to the configured chat and embedding models
 
-In addition, it completes two of the stretch goals:
-- **Boilerplate stripping:** Uses Cheerio to remove navs, footers, asides, and cookie banners before text extraction so the index isn't polluted.
-- **Basic eval:** Includes a CLI eval script (`npm run eval`) with question/expected-source pairs to sanity-check retrieval quality.
+## Local setup
 
-The two stretch goals didnt get completed are: 
-- **Streaming responses for a responsive feel.** - The responses are not streamed. They are sent in a single chunk.
-- **Handling JavaScript-rendered pages.** - The crawler doesnt handle JavaScript-rendered pages. 
-
-
-## Getting started
+Install dependencies:
 
 ```bash
 npm install
 ```
 
-Open `.env.local` and fill in your values:  
+Create `.env.local` in the project root:
 
-```bash
-GEMINI_API_KEY=your-gemini-api-key-here
+```env
+GEMINI_API_KEY=your-gemini-api-key
 GEMINI_API_KEY_MODEL=gemini-2.5-flash
 GEMINI_EMBEDDING_MODEL=gemini-embedding-001
 OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 ```
 
-Get a Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey). The free tier works fine for testing, though you may hit rate limits on sites with a lot of pages.
+Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Keep `.env.local` private; environment files are ignored by Git and Docker build context.
+
+Start the development server:
 
 ```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and you're good to go.
+Open [http://localhost:3000](http://localhost:3000).
 
-## Environment variables
+## Using the application
 
-| Variable | What it does |
-| --- | --- |
-| `GEMINI_API_KEY` | Your Gemini API key |
-| `GEMINI_API_KEY_MODEL` | The chat model — `gemini-2.5-flash` is a good default |
-| `GEMINI_EMBEDDING_MODEL` | Embedding model — use `gemini-embedding-001` |
-| `OPENAI_BASE_URL` | Routes the OpenAI SDK to Gemini's endpoint |
+1. Paste an `http://` or `https://` URL into the crawl form.
+2. Select **Crawl site** and wait for the page and chunk counts.
+3. Review any crawl warnings or errors in the expandable status panel.
+4. Ask a question about the indexed website.
+5. Read the streamed answer and open the cited source pages or their retrieved excerpts.
 
-## How to use it
+Each new crawl resets the current chat in the browser. The index is stored on the server and referenced by the returned `siteId`.
 
-1. Paste a website URL into the input field
-2. Hit **Crawl site** and wait — it'll show you how many pages it found and how many chunks were indexed
-3. Once that's done, ask questions in the chat box
-4. Each answer includes links to the pages it pulled the information from
+## API routes
 
-## How the crawler works
+### `POST /api/crawl`
 
-I kept the crawler deliberately simple. It starts at the URL you give it, does a BFS traversal, and stays strictly within the same hostname. It won't follow links to external sites.
+Request:
 
-A few things it handles:
-- URL normalization — strips tracking params, lowercases hostnames, removes hash fragments, deduplicates trailing slashes so the same page doesn't get crawled twice
-- Fetches and respects `robots.txt` before making any requests
-- Uses a polite 700ms delay between requests, or whatever the site's crawl-delay says if that's higher
-- Identifies itself with a custom user agent: `ChatWithWebsiteRAG/1.0`
-- Skips non-HTML responses (PDFs, images, etc.)
-- Hard limits: 10 pages max, depth 2 — enough to get a real picture of a site without hammering it
-
-The fetch step is HTML-only. Sites that rely heavily on JavaScript to render their content won't work well — the crawler will get the skeleton HTML, not the rendered page.
-
-## How extraction works
-
-Once a page is fetched, Cheerio strips out the noise before any text gets stored. That means removing `<script>`, `<style>`, `<nav>`, `<footer>`, `<aside>`, iframes, forms, and anything that looks like a cookie banner, consent popup, newsletter signup, or ad based on common class/id/aria patterns.
-
-After that, it looks for the main content area by checking candidates in order — `<main>`, `<article>`, `[role="main"]`, common content containers — and picks whichever has the most text. This is best-effort; it works well on most sites but won't be perfect on everything.
-
-## How chunking works
-
-Text gets split into word-based chunks rather than token-based ones. Word counting is simpler, easier to reason about, and transparent to anyone reading the code.
-
-The defaults:
-- **Target size:** 850 words per chunk
-- **Overlap:** 120 words between adjacent chunks (so context doesn't get cut at a boundary)
-- **Minimum:** 80 words — tiny fragments get dropped
-
-Each chunk carries its source URL, page title, and chunk index so retrieval results can always be traced back to the original page.
-
-## How retrieval works
-
-**At crawl time:**
-1. Each chunk gets embedded using `GEMINI_EMBEDDING_MODEL`
-2. All chunks + their vectors are stored in memory as a `SiteIndex`
-
-**At question time:**
-1. The question gets embedded with the same model
-2. Cosine similarity is computed between the question and every chunk
-3. Top 5 matches are selected
-4. Those excerpts get passed to the chat model with a strict system prompt
-5. The source pages are deduplicated and shown under the answer
-
-## How grounding works
-
-The system prompt is explicit: answer only from the provided excerpts, don't use outside knowledge, and say clearly when the answer isn't there. Temperature is set to 0.
-
-If the model says it can't find something, the source links are suppressed — there's no point showing "Sources" when the answer is "I don't know." The sources shown under an answer are always the chunks that were actually retrieved, never anything else.
-
-This doesn't guarantee perfection. Prompts can fail. But keeping the context narrow and temperature low makes hallucinations much less likely, and showing sources lets users verify things themselves.
-
-
-## Why in-memory vector storage?
-
-For a take-home project scoped to one site at a time, a persistent database adds complexity without much benefit. In-memory storage means:
-
-- Zero setup — just run the app
-- The retrieval code is easy to read and explain
-- It's fast for the page counts involved
-
-The obvious downside is that the index disappears when the server restarts. In a real product you'd move this to something like pgvector, Qdrant, or LanceDB. I mention that in the future improvements section.
-
-## Running the eval
-
-There's a small eval script that crawls a site, indexes it, asks a set of questions, and prints the answers alongside source URLs. It's not a proper benchmark — just a sanity check to make sure retrieval is working as expected.
-
-```bash
-npm run eval
+```json
+{
+  "url": "https://example.com",
+  "maxPages": 10,
+  "maxDepth": 2
+}
 ```
 
-Edit `eval/examples.json` to point it at whatever site and questions you want to test.
+`maxPages` accepts integers from 1 to 50 and `maxDepth` accepts integers from 0 to 4. Both are optional and default to the crawler defaults.
 
-## Known limitations
+Successful response:
 
-**JavaScript-rendered sites:** The crawler uses plain HTTP fetching, so sites that render their content with React, Vue, or similar frameworks will only return the shell HTML. Playwright would fix this but adds significant complexity and doesn't work on Vercel without workarounds.
+```json
+{
+  "siteId": "example.com-1730000000000",
+  "rootUrl": "https://example.com/",
+  "pagesCrawled": 4,
+  "chunksCreated": 8,
+  "errors": [],
+  "warnings": []
+}
+```
 
-**In-memory index:** Restarting the server loses the index. On serverless deployments like Vercel, different function instances don't share memory, so the index built by one request might not be available for the next.
+The index itself remains server-side; the client uses `siteId` for chat requests. Invalid input returns `400`, an empty crawl returns `422`, and rate limiting returns `429`.
 
-**One site at a time:** The UI is built around a single active crawl. There's no multi-site management or user isolation.
+### `POST /api/chat`
 
-**Chunking is approximate:** Word-based splitting doesn't account for how the model actually tokenizes text. It's good enough in practice but not precise.
+Request:
 
-**Rate limits on the free tier:** The embedding step makes multiple API calls during a crawl. Free-tier Gemini keys have low per-minute limits, so large sites may hit 429 errors. Waiting a minute and retrying usually works.
+```json
+{
+  "question": "What are the pricing plans?",
+  "siteId": "example.com-1730000000000"
+}
+```
 
-**No streaming:** Answers wait for the full LLM response before appearing. On slow models or long answers this means a few seconds of loading. Streaming is on the improvement list.
+The response is an SSE stream with `data:` events:
 
-## What I'd do with more time
+```text
+data: {"type":"token","content":"The ..."}
 
-1. Streaming responses — answers should stream in token by token rather than waiting for the full response
-2. Persistent vector storage — pgvector if you're already on Postgres, or Qdrant/LanceDB as a standalone option
-3. Playwright fallback for JavaScript-heavy sites
-4. Sitemap discovery — crawling `/sitemap.xml` would give much better coverage without needing to follow every link
-5. Reranking — a second-pass reranker after the initial vector search would improve precision on tricky queries
-6. Better eval — right now it's basically a smoke test; proper recall measurement would need a ground-truth dataset
-7. Source highlighting — showing the exact passage that drove an answer, not just the page URL
-8. Background crawl jobs — for bigger sites, the crawl should run in the background with progress updates rather than blocking the request
+data: {"type":"done","sources":[{"url":"https://example.com/pricing","title":"Pricing","excerpt":"..."}]}
+```
+
+Stream errors use `{ "type": "error", "error": "..." }`. Questions are limited to 2,000 characters. If the in-memory index is unavailable, the route returns `404` and the site must be crawled again.
+
+## Architecture
+
+```text
+URL
+ │
+ ▼
+/api/crawl
+ │
+ ├─ robots.txt policy
+ ├─ bounded BFS crawler
+ ├─ Cheerio extraction and boilerplate removal
+ ├─ word-based chunking
+ ├─ Gemini embeddings
+ └─ globalThis-backed in-memory SiteIndex
+                 │
+                 ▼
+             siteId
+                 │
+Question ─────► /api/chat
+                 │
+                 ├─ embed question
+                 ├─ cosine-similarity search (top 5)
+                 ├─ grounded Gemini streaming completion
+                 └─ SSE tokens + deduplicated sources
+```
+
+The main implementation is organized as follows:
+
+| Path | Responsibility |
+| --- | --- |
+| [`app/page.tsx`](./app/page.tsx) | Crawl form, streaming chat UI, status cards, source excerpts |
+| [`app/api/crawl/route.ts`](./app/api/crawl/route.ts) | Validates crawl input and runs crawl → chunk → embed → store |
+| [`app/api/chat/route.ts`](./app/api/chat/route.ts) | Validates chat input, retrieves the server-side index, and streams SSE |
+| [`lib/crawler.ts`](./lib/crawler.ts) | URL normalization, BFS traversal, fetching, scope and crawl limits |
+| [`lib/robots.ts`](./lib/robots.ts) | `robots.txt` loading and permission policy |
+| [`lib/extract.ts`](./lib/extract.ts) | HTML text and link extraction |
+| [`lib/chunk.ts`](./lib/chunk.ts) | Overlapping word-based chunks |
+| [`lib/embeddings.ts`](./lib/embeddings.ts) | Batched Gemini embeddings with retries |
+| [`lib/vector-store.ts`](./lib/vector-store.ts) | In-memory indexes and cosine-similarity search |
+| [`lib/rag.ts`](./lib/rag.ts) | Reusable non-streaming RAG orchestration used by the eval |
+| [`lib/rate-limit.ts`](./lib/rate-limit.ts) | Per-IP sliding-window API limits |
+| [`lib/retry.ts`](./lib/retry.ts) | Exponential retry policy for transient AI failures |
+| [`eval/`](./eval/) | Command-line retrieval smoke test |
+| [`__tests__/`](./__tests__/) | Chunking, URL normalization, and vector search tests |
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start the development server |
+| `npm run build` | Create the production Next.js build |
+| `npm run start` | Start the production server |
+| `npm run typecheck` | Run TypeScript without emitting files |
+| `npm test` | Run the Vitest suite once |
+| `npm run test:watch` | Run Vitest in watch mode |
+| `npm run eval` | Crawl the sites in `eval/examples.json` and print answers/source checks |
+
+Run the focused validation suite before submitting changes:
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+The eval command makes live website and Gemini requests. Update [`eval/examples.json`](./eval/examples.json) before using it for a different site.
+
+## Docker
+
+The project includes a three-stage `Dockerfile` that installs dependencies, builds Next.js with standalone output, and runs as a non-root user.
+
+```bash
+docker compose up --build
+```
+
+The Compose service reads `.env.local`, publishes port `3000`, restarts unless stopped, and defines a health check. Stop it with:
+
+```bash
+docker compose down
+```
+
+## Limitations and future improvements
+
+- **In-memory indexes:** Restarting the process, redeploying, or moving between isolated server instances loses indexes. A production multi-instance deployment needs persistent storage such as pgvector, Qdrant, or another shared vector database.
+- **JavaScript-rendered pages:** The crawler uses `fetch`, not a browser. Content rendered only after client-side JavaScript runs will not be indexed.
+- **Single active site in the UI:** The interface is intentionally centered on one crawl at a time, although the server store can hold multiple indexes during the process lifetime.
+- **Simple retrieval:** All chunks are scored linearly with cosine similarity; reranking, metadata filters, and hybrid search could improve precision.
+- **Heuristic not-found detection:** Source suppression is based on phrases in the generated answer, so it is a useful safeguard rather than a formal factuality guarantee.
+- **In-memory rate limiting:** Limits are process-local. Shared deployments should use a distributed limiter such as Redis/Upstash.
+- **No sitemap discovery or background jobs:** Large sites would benefit from sitemap support and asynchronous crawl progress.
+
+## License
+
+No license file is currently included in the repository.

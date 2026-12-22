@@ -1,1114 +1,380 @@
-# 📘 Project Explanation — Chat With a Website (RAG)
+# CiteCrawl: Project Explanation
 
-> **One-line summary:** Give it a URL → it crawls pages → converts content to AI vectors → lets you ask questions and get grounded answers with source links.
+This document explains the implemented architecture and the decisions behind the CiteCrawl website chat application. It is intentionally aligned with the current source rather than describing a planned or hypothetical version.
 
----
+## 1. Product and RAG model
 
-## Table of Contents
-1. [What is RAG?](#1-what-is-rag)
-2. [Tech Stack](#2-tech-stack)
-3. [Folder Structure](#3-folder-structure)
-4. [Overall Flow Diagram](#4-overall-flow-diagram)
-5. [File-by-File Explanation](#5-file-by-file-explanation)
-6. [Step-by-Step Workflow](#6-step-by-step-workflow)
-7. [Key Concepts](#7-key-concepts)
+CiteCrawl converts a bounded portion of a website into a searchable knowledge base:
 
----
+1. The user supplies a URL.
+2. The server crawls same-host HTML pages.
+3. Readable content is extracted and divided into overlapping chunks.
+4. Gemini converts each chunk into an embedding vector.
+5. The vectors and metadata are stored in an in-memory `SiteIndex`.
+6. A user question is embedded with the same model.
+7. The five most similar chunks are passed to Gemini as the only answer context.
+8. The model streams the answer and the UI shows the retrieved source pages.
 
-## 1. What is RAG?
+This is Retrieval-Augmented Generation (RAG):
 
-**RAG = Retrieval-Augmented Generation**
+| Stage | CiteCrawl implementation |
+| --- | --- |
+| Retrieval | Embed the question, compare it with every indexed chunk using cosine similarity, and select the top five |
+| Augmentation | Format each match with URL, title, chunk number, similarity, and excerpt |
+| Generation | Ask Gemini to answer only from those website excerpts at temperature `0` |
 
-| Step | What it does |
-|------|-------------|
-| **Retrieval** | Finds the most relevant text chunks from crawled pages using vector similarity |
-| **Generation** | Passes those chunks to Gemini AI to write a grounded, source-cited answer |
+The system does not claim that prompt instructions eliminate hallucinations. Instead, it narrows the context, uses deterministic generation, cites the retrieved pages, and hides citations when the answer looks like a not-found response.
 
-Why not just ask Gemini directly? A general AI doesn't know your specific website. RAG forces it to answer *only* from what was crawled.
+## 2. System architecture
 
----
-
-## 2. Tech Stack
-
-| Technology | Role |
-|-----------|------|
-| **Next.js 14** | Full-stack framework — UI + API routes |
-| **React 18** | UI components and state management |
-| **TypeScript** | Type-safe code across the entire project |
-| **Tailwind CSS** | Utility-first styling with dark theme overrides |
-| **OpenAI SDK** | Used to call Gemini (via its OpenAI-compatible API) |
-| **Gemini API** | Provides embeddings and chat completions |
-| **Cheerio** | Server-side HTML parser — extracts clean text |
-| **robots-parser** | Reads and respects `robots.txt` crawling rules |
-| **tsx** | Runs TypeScript files directly (used for eval script) |
-
----
-
-## 3. Folder Structure
-
-```
-Take-Home-Assignment/
-├── app/
-│   ├── api/
-│   │   ├── crawl/route.ts     ← POST /api/crawl  — crawls & indexes a site
-│   │   └── chat/route.ts      ← POST /api/chat   — answers a question
-│   ├── layout.tsx             ← Root HTML shell + metadata
-│   ├── page.tsx               ← Main chat UI (client component)
-│   └── globals.css            ← Dark theme design system
-│
-├── lib/
-│   ├── types.ts               ← All TypeScript type definitions
-│   ├── openai.ts              ← Gemini/OpenAI client setup
-│   ├── robots.ts              ← Fetches & parses robots.txt
-│   ├── extract.ts             ← HTML → clean text + links
-│   ├── crawler.ts             ← BFS web crawler
-│   ├── chunk.ts               ← Splits text into overlapping chunks
-│   ├── embeddings.ts          ← Text → number vectors (via Gemini)
-│   ├── vector-store.ts        ← In-memory store + cosine similarity search
-│   └── rag.ts                 ← Full RAG pipeline (retrieve + generate)
-│
-├── eval/
-│   ├── examples.json          ← Test questions with expected source hints
-│   └── run.ts                 ← Offline eval script (npm run eval)
-│
-├── types/
-│   └── robots-parser.d.ts     ← Manual TypeScript types for robots-parser
-│
-├── .env.local                 ← Secret API keys (never in git)
-├── .env.local.example         ← Template of required env variables
-├── package.json               ← Dependencies + scripts
-├── next.config.mjs            ← Next.js config
-└── tsconfig.json              ← TypeScript compiler config
+```text
+Browser: app/page.tsx
+       │
+       ├── POST /api/crawl { url, maxPages?, maxDepth? }
+       │       │
+       │       ├── zod validation and crawl rate limit
+       │       ├── crawlSite()
+       │       ├── chunkPages()
+       │       ├── embedTexts()
+       │       └── vectorStore.save(siteIndex)
+       │
+       │       └── { siteId, counts, warnings, errors }
+       │
+       └── POST /api/chat { question, siteId }
+               │
+               ├── zod validation and chat rate limit
+               ├── vectorStore.get(siteId)
+               ├── embedQuery(question)
+               ├── searchIndex(..., topK=5)
+               ├── Gemini chat completion with stream=true
+               └── SSE token/done/error events
 ```
 
----
+The browser never posts the full embedded index to `/api/chat`. The crawl route stores the index in the server process and returns only an identifier. This keeps chat requests smaller and prevents the client from being the source of truth for indexed content.
 
-## 4. Overall Flow Diagram
+## 3. Repository map
 
-```
-╔══════════════════════════════════════════════════════════════╗
-║                  ── PHASE 1: CRAWL ──                       ║
-╚══════════════════════════════════════════════════════════════╝
+```text
+app/
+  layout.tsx                 Root layout, metadata, analytics, global background
+  page.tsx                   Client UI and crawl/chat state
+  globals.css                Tailwind directives and custom visual design system
+  api/
+    crawl/route.ts           Crawl, chunk, embed, and save endpoint
+    chat/route.ts            Retrieval and streaming answer endpoint
 
-USER BROWSER  (app/page.tsx)
-──────────────────────────────────────────────────────────────
-  User types URL into <input type="url"> field
-  Clicks "Crawl Site" button
-    → handleCrawl() fires
-    → State resets: crawlResult=null, messages=[], errors=null
-    → isCrawling = true  →  button changes to "Crawling..."
-    → button disabled while waiting
-             │
-             │  POST /api/crawl
-             │  Body:   { url: "https://docs.example.com" }
-             │  Header: Content-Type: application/json
-             ▼
-──────────────────────────────────────────────────────────────
-SERVER  app/api/crawl/route.ts
-──────────────────────────────────────────────────────────────
+lib/
+  types.ts                   Shared domain and API types
+  crawler.ts                 Bounded BFS crawler and URL normalization
+  robots.ts                  robots.txt policy loading
+  extract.ts                 HTML cleanup and readable text extraction
+  chunk.ts                   Overlapping word-based chunking
+  embeddings.ts              Batched embedding calls
+  vector-store.ts            In-memory SiteIndex storage and search
+  rag.ts                     Reusable non-streaming RAG pipeline for eval
+  openai.ts                  Gemini OpenAI-compatible client configuration
+  retry.ts                   Retry/backoff for transient AI errors
+  rate-limit.ts              In-memory per-IP sliding-window limits
+  logger.ts                  Pino structured logging
 
-  [A] INPUT VALIDATION
-      body.url?.trim()  →  if empty → 400 "URL is required."
-      maxPages: clampNumber(body.maxPages, default=10, min=1, max=50)
-      maxDepth: clampNumber(body.maxDepth, default=2,  min=0, max=4)
-             │
-             │  calls crawlSite(url, { maxPages, maxDepth })
-             ▼
+eval/
+  examples.json              Evaluation sites and question/source hints
+  run.ts                     CLI crawl/index/question runner
 
-  [B] lib/robots.ts  →  loadRobotsPolicy()
-      Fetches  https://docs.example.com/robots.txt  (8s timeout)
-      ┌─ 404 response  →  no robots.txt exists → allow everything
-      ├─ fetch error   →  network/timeout      → allow everything
-      └─ 200 response  →  parse with robots-parser:
-           isAllowed(url, userAgent) → true / false / undefined
-           getCrawlDelay(userAgent)  → e.g. 2 seconds → 2000 ms
-      Returns: { isAllowed(), crawlDelayMs, warnings[] }
-             │
-             ▼
+__tests__/
+  chunk.test.ts              Chunk sizes, overlap behavior, and metadata
+  normalizeUrl.test.ts       URL validation and canonicalization
+  vectorStore.test.ts        Cosine similarity and top-K retrieval
 
-  [C] lib/crawler.ts  →  crawlSite()  [BFS loop]
-
-      normalizeUrl(inputUrl):
-        • Resolve relative URLs against base
-        • Reject non-http(s) protocols (mailto:, tel:) → null
-        • Lowercase hostname
-        • Remove #fragment
-        • Remove default ports  (:80 for http, :443 for https)
-        • Strip tracking params: utm_source, utm_medium,
-          utm_campaign, utm_term, utm_content, utm_id, fbclid, gclid
-        • Sort remaining query params alphabetically
-
-      effectiveDelayMs = Math.max(700ms, robots.crawlDelayMs ?? 0)
-
-      Initial state:
-        queue   = [{ url: rootUrl, depth: 0 }]   ← BFS queue
-        visited = new Set()   ← tracks already-fetched URLs
-        queued  = new Set()   ← tracks enqueued URLs (no duplicates)
-        requestedPages = 0
-
-      ┌─────────────────────────────────────────────────────┐
-      │  LOOP: while queue.length > 0                       │
-      │          AND requestedPages < maxPages (10)         │
-      │                                                     │
-      │  current = queue.shift()   ← FIFO = BFS order      │
-      │                                                     │
-      │  SKIP (continue) if any:                           │
-      │    • current is undefined                          │
-      │    • depth > maxDepth (2)                          │
-      │    • url already in visited set                    │
-      │    • hostname !== root hostname  (external site)   │
-      │    • robots.isAllowed(url) === false               │
-      │        → warnings[]: "Skipped by robots.txt: /url" │
-      │                                                     │
-      │  Mark url as visited                               │
-      │  requestedPages += 1                               │
-      │                                                     │
-      │  POLITE DELAY:                                      │
-      │    elapsed = Date.now() - lastRequestAt            │
-      │    if lastRequestAt > 0 AND elapsed < delayMs:     │
-      │      await sleep(delayMs - elapsed)                │
-      │                                                     │
-      │  FETCH (fetchWithTimeout, 12 000 ms):              │
-      │    Headers: User-Agent: ChatWithWebsiteRAG/1.0     │
-      │             Accept: text/html,...                  │
-      │    redirect: "follow"                              │
-      │                                                     │
-      │    fetch error  → errors[]: "Failed to fetch /url" │
-      │    non-2xx HTTP → warnings[]: "Skipped HTTP 404"   │
-      │    redirect outside domain → warnings[]            │
-      │    non-HTML content-type   → warnings[]            │
-      │                                                     │
-      │  EXTRACT  ↓  lib/extract.ts  extractPage(html)     │
-      │  ┌───────────────────────────────────────────────┐ │
-      │  │ cheerio.load(html)                            │ │
-      │  │ Collect <a href> links BEFORE any removal     │ │
-      │  │ title = <title> || <h1> || "Untitled page"    │ │
-      │  │                                               │ │
-      │  │ REMOVE elements:                              │ │
-      │  │   script, style, noscript, svg, iframe        │ │
-      │  │   canvas, template, nav, footer, form         │ │
-      │  │   button, input, select, textarea, aside      │ │
-      │  │   [role=navigation], [role=banner]            │ │
-      │  │   [role=contentinfo], [aria-hidden=true]      │ │
-      │  │   elements whose id/class/aria-label matches: │ │
-      │  │   cookie|consent|gdpr|newsletter|subscribe    │ │
-      │  │   popup|modal|advert|ad-|promo|social-share   │ │
-      │  │                                               │ │
-      │  │ FIND CONTENT (try in order, keep longest):    │ │
-      │  │   main → article → [role=main] → #content    │ │
-      │  │   → .content → .post → .page → body          │ │
-      │  │                                               │ │
-      │  │ STRUCTURED TEXT from content element:        │ │
-      │  │   find h1-h6, p, li, blockquote, td, th      │ │
-      │  │   filter lines > 20 chars → join with \n     │ │
-      │  │                                               │ │
-      │  │ Returns: { title, text, links[] }             │ │
-      │  └───────────────────────────────────────────────┘ │
-      │                                                     │
-      │  wordCount(text) >= 80 words?                      │
-      │    YES → pages.push({ url, title, text, depth })  │
-      │    NO  → warnings[]: "Skipped low-text page"      │
-      │                                                     │
-      │  IF depth < maxDepth:                              │
-      │    for each href in extracted.links:               │
-      │      nextUrl = normalizeUrl(href, currentUrl)      │
-      │      skip if: null, already queued, already visited│
-      │      skip if: different hostname                   │
-      │      else: queued.add(nextUrl)                     │
-      │             queue.push({ url: nextUrl, depth+1 }) │
-      └─────────────────────────────────────────────────────┘
-
-      Returns: { rootUrl, pages[], errors[], warnings[] }
-             │
-             ▼
-
-  [D] lib/chunk.ts  →  chunkPages(pages)
-      For EACH CrawledPage:
-        allWords = page.text.split(whitespace)  ← word array
-        Sliding window of 850 words:
-          chunk 0: words[0    .. 849  ]  id: "page-0-chunk-0"
-          chunk 1: words[730  .. 1579 ]  id: "page-0-chunk-1"  ← 120-word overlap
-          chunk 2: words[1460 .. 2309 ]  id: "page-0-chunk-2"  ← 120-word overlap
-          next start = max(end - 120, start + 1)  ← never go backward
-        Discard trailing chunk if < 80 words (unless it is the only chunk)
-        Each chunk: { id, url, title, text, chunkIndex }
-
-      flatMap over all pages → single TextChunk[] array
-      If chunks.length === 0 → return 422 error to browser
-             │
-             ▼
-
-  [E] lib/embeddings.ts  →  embedTexts(allChunkTexts)
-      Batches of 64 texts per API call (rate limit protection):
-
-        Batch 0 (chunks 0-63):
-          client.embeddings.create({
-            model: GEMINI_EMBEDDING_MODEL,
-            input: batch,
-            encoding_format: "float"
-          })
-          sort response.data by .index → preserve original order
-          push each .embedding (number[]) into results
-        await sleep(2000ms)   ← wait between batches
-        Batch 1 (chunks 64-127) ... repeat
-
-      Returns: number[][]  — one vector per chunk
-        e.g. chunk text → [-0.021, 0.047, 0.003, ... 768 numbers]
-             │
-             ▼
-
-  [F] Build SiteIndex  (back in crawl/route.ts)
-      indexedChunks = chunks.map((chunk, i) => ({
-        ...chunk,                 ← id, url, title, text, chunkIndex
-        embedding: embeddings[i]  ← the number[] vector
-      }))
-
-      siteId = "docs.example.com-" + Date.now()
-      siteIndex = {
-        siteId,
-        rootUrl:   "https://docs.example.com",
-        hostname:  "docs.example.com",
-        indexedAt: "2024-06-19T06:00:00.000Z",
-        chunks:    indexedChunks   ← ALL chunks + embeddings
-      }
-
-      vectorStore.save(siteIndex)
-        → stored in globalThis.__chatWithWebsiteStore
-        → Map<siteId, SiteIndex>
-        → latestSiteId = siteId
-        → survives Next.js hot-reloads (globalThis persists)
-             │
-             │  HTTP 200 JSON:
-             │  {
-             │    siteId,
-             │    rootUrl,
-             │    pagesCrawled: crawl.pages.length,
-             │    chunksCreated: chunks.length,
-             │    errors:   [ "Failed to fetch /broken" ],
-             │    warnings: [ "Skipped by robots.txt: /admin",
-             │                "Skipped low-text page: /login" ],
-             │    siteIndex: { siteId, rootUrl, hostname,
-             │                 indexedAt, chunks: [...] }
-             │  }
-             ▼
-──────────────────────────────────────────────────────────────
-USER BROWSER  (app/page.tsx  handleCrawl  receives response)
-──────────────────────────────────────────────────────────────
-  if (!response.ok) → setCrawlError(data.error) → red banner shown
-
-  setSiteIndex(data.siteIndex)  ← full index stored in React state
-  setCrawlResult(data)          ← summary stats stored
-  isCrawling = false            ← button resets to "Crawl site"
-
-  UI renders:
-    ┌────────────────────────────────────────────────────┐
-    │  StatusCard  "Pages crawled"  → pagesCrawled       │
-    │  StatusCard  "Chunks created" → chunksCreated      │
-    │  StatusCard  "Indexed site"   → rootUrl hostname   │
-    │                                                    │
-    │  IF warnings[] or errors[] not empty:              │
-    │    <details> amber collapsible:                    │
-    │    "Crawl warnings and errors" (click to expand)   │
-    │    lists every skipped/failed URL and reason       │
-    │                                                    │
-    │  Chat section now visible (was null before)        │
-    │    "Ask questions" heading appears                 │
-    │    Empty state: "Try asking about pricing..."      │
-    └────────────────────────────────────────────────────┘
-
-
-╔══════════════════════════════════════════════════════════════╗
-║                  ── PHASE 2: CHAT ──                        ║
-╚══════════════════════════════════════════════════════════════╝
-
-USER BROWSER  (app/page.tsx)
-──────────────────────────────────────────────────────────────
-  User types: "What are the pricing plans?"
-  Clicks "Ask" button
-    → handleAsk() fires
-    → trimmedQuestion = question.trim()
-    → guard: if empty OR crawlResult is null → return early
-    → setChatError(null)
-    → setQuestion("")            ← input cleared immediately
-    → messages.push({ role: "user", content: trimmedQuestion })
-    → isAnswering = true          → button shows "Answering..."
-    → "Searching excerpts..." text appears in chat box
-             │
-             │  POST /api/chat
-             │  Body: {
-             │    question:  "What are the pricing plans?",
-             │    siteIndex: { siteId, rootUrl, hostname,
-             │                 indexedAt, chunks: [...] }
-             │  }
-             │  (full siteIndex sent from browser React state)
-             ▼
-──────────────────────────────────────────────────────────────
-SERVER  app/api/chat/route.ts
-──────────────────────────────────────────────────────────────
-
-  [G] INPUT VALIDATION
-      question?.trim()  → if empty → 400 "Question is required."
-      body.siteIndex    → if missing → 400 "Crawl a website first."
-             │
-             │  calls answerQuestion(question, siteIndex)
-             ▼
-
-  [H] lib/rag.ts  →  answerQuestion()
-
-    H-1  EMBED THE QUESTION
-         embedQuery("What are the pricing plans?")
-           → embedTexts([question])   ← single-item array
-           → one Gemini embeddings API call
-           → returns queryEmbedding: number[]  (768 dimensions)
-             e.g. [0.012, -0.034, 0.091, ... 768 values]
-
-    H-2  VECTOR SEARCH  (lib/vector-store.ts  searchIndex)
-         For EACH IndexedChunk in siteIndex.chunks:
-           score = cosineSimilarity(queryEmbedding, chunk.embedding)
-
-           cosineSimilarity formula:
-             dot  = sum(a[i] * b[i])      ← element-wise multiply
-             |a|  = sqrt(sum(a[i]²))
-             |b|  = sqrt(sum(b[i]²))
-             score = dot / (|a| × |b|)
-             range: 0.0 (completely unrelated) → 1.0 (identical)
-
-         Sort all { chunk, score } pairs by score DESC
-         Take top 5  →  RetrievalMatch[]
-
-    H-3  BUILD CONTEXT  (rag.ts  buildContext)
-         Format top 5 chunks as a text block:
-
-           SOURCE 1
-           URL: https://docs.example.com/pricing
-           Title: Pricing | Example Docs
-           Chunk: 0
-           Similarity: 0.8921
-           Excerpt:
-           [~850 words of raw text from that chunk]
-
-           ---
-
-           SOURCE 2
-           URL: https://docs.example.com/faq
-           Title: FAQ | Example Docs
-           Chunk: 1
-           Similarity: 0.7643
-           Excerpt:
-           [~850 words of raw text]
-
-           ---  ...and so on for all 5 sources
-
-    H-4  CALL GEMINI CHAT API
-         client.chat.completions.create({
-           model: GEMINI_API_KEY_MODEL,
-           temperature: 0,   ← deterministic, no creativity
-           messages: [
-             {
-               role: "system",
-               content:
-                 "Answer only from the provided website excerpts.\n"
-                 "Do not use outside knowledge.\n"
-                 "If the answer is missing, say so clearly.\n"
-                 "Cite sources using the provided source URLs.\n"
-                 "Keep the answer concise and useful."
-             },
-             {
-               role: "user",
-               content:
-                 "Question: What are the pricing plans?\n"
-                 "\n"
-                 "Website excerpts:\n"
-                 + [the 5 SOURCE blocks from H-3]
-             }
-           ]
-         })
-
-         answer = completion.choices[0]?.message?.content?.trim()
-                  || "I could not find that information."
-
-    H-5  CHECK FOR "NOT FOUND" RESPONSE
-         Lowercase the answer, scan for any of these phrases:
-           "not contain"   "does not contain"   "do not contain"
-           "not found"     "cannot find"        "could not find"
-           "no information" "not mention"
-           "not available" "not provided"
-           "i'm sorry"     "i am sorry"         "sorry, but"
-
-         If matched → isNotFound = true
-
-    H-6  BUILD SOURCES  (rag.ts  uniqueSources)
-         Deduplicate top-5 chunks by URL:
-           Multiple chunks from same page → one Source entry
-         If isNotFound → sources = []  (suppress misleading links)
-         If found      → sources = [{ url, title }, ...]
-
-         Returns: { answer: string, sources: Source[] }
-             │
-             │  HTTP 200 JSON:
-             │  {
-             │    answer:  "The pricing plans are...",
-             │    sources: [
-             │      { url: "https://.../pricing",
-             │        title: "Pricing | Example" },
-             │      { url: "https://.../faq",
-             │        title: "FAQ | Example" }
-             │    ]
-             │  }
-             │
-             │  On API error → translate known codes:
-             │    503 → "AI service temporarily unavailable"
-             │    429 → "Rate-limited, wait a few seconds"
-             │    401/403 → "Check API key in .env.local"
-             ▼
-──────────────────────────────────────────────────────────────
-USER BROWSER  (app/page.tsx  handleAsk  receives response)
-──────────────────────────────────────────────────────────────
-  if (!response.ok) → setChatError(data.error) → red banner
-
-  messages.push({
-    role:    "assistant",
-    content: data.answer,
-    sources: data.sources
-  })
-  isAnswering = false  ← button resets to "Ask"
-
-  MessageBubble renders for each message:
-    USER message  (align right, indigo gradient background):
-      "What are the pricing plans?"
-
-    ASSISTANT message  (align left, white card, shadow):
-      [answer text — whitespace-pre-wrap preserves line breaks]
-      ─────────────────────────────────
-      SOURCES
-      • Pricing | Example   ← <a target="_blank" rel="noreferrer">
-      • FAQ | Example       ← <a target="_blank" rel="noreferrer">
-      (only shown if sources[] is not empty)
-──────────────────────────────────────────────────────────────
+Dockerfile                   Multi-stage standalone production image
+docker-compose.yml           Local production deployment
+next.config.mjs              Next.js output and security headers
+package.json                 Scripts and dependencies
+vitest.config.ts             Vitest configuration
 ```
 
----
+## 4. Crawl and indexing pipeline
 
-## 5. File-by-File Explanation
+### 4.1 Request validation and limits
 
----
+[`app/api/crawl/route.ts`](./app/api/crawl/route.ts) accepts:
 
-### `.env.local.example`
-Template for secret environment variables. Copy to `.env.local` and fill in real values.
+```ts
+{
+  url: string;       // required, valid URL
+  maxPages?: number; // integer, 1..50; default 10
+  maxDepth?: number; // integer, 0..4; default 2
+}
+```
+
+Zod returns a `400` response for malformed input. Before parsing, the route checks the process-local crawl limiter: five requests per IP in a 60-second sliding window. A rejected request returns `429` and a `Retry-After` header.
+
+### 4.2 URL normalization
+
+[`lib/crawler.ts`](./lib/crawler.ts) canonicalizes URLs before they enter the queue:
+
+- accepts only `http:` and `https:`;
+- resolves relative links against the final page URL;
+- removes fragments;
+- lowercases hostnames;
+- removes default ports;
+- collapses repeated path slashes;
+- removes trailing slashes except for the root path;
+- removes common tracking parameters (`utm_*`, `fbclid`, and `gclid`);
+- sorts remaining query parameters.
+
+The normalized URL is used for both scope checks and deduplication.
+
+### 4.3 robots.txt and politeness
+
+[`lib/robots.ts`](./lib/robots.ts) fetches `/robots.txt` with an eight-second timeout. Missing or unavailable policies do not stop the crawl; they create a warning and fall back to permissive behavior with the normal delay. When a policy is available:
+
+- `robots-parser` decides whether a URL is allowed;
+- a configured `Crawl-delay` is converted to milliseconds;
+- the effective delay is `max(700 ms, configured delay)`.
+
+The user agent is:
+
+```text
+ChatWithWebsiteRAG/1.0 (+https://local.dev; respectful take-home crawler)
+```
+
+### 4.4 BFS traversal
+
+The crawler maintains:
+
+- a FIFO queue of `{ url, depth }` entries;
+- `queued` URLs to prevent duplicate enqueues;
+- `visited` URLs to prevent repeated processing;
+- a `requestedPages` counter for the hard page limit.
+
+For each entry it:
+
+1. checks depth, hostname, visited state, and robots permission;
+2. waits for the effective polite delay;
+3. fetches with a 12-second abort timeout and follows redirects;
+4. rejects failed responses and redirects outside the original hostname;
+5. accepts only HTML or XHTML content types;
+6. extracts text and links;
+7. saves pages with at least 80 words;
+8. queues same-host links when the depth limit allows it.
+
+Fetch failures are recorded in `errors`; HTTP, robots, non-HTML, redirect, and low-text decisions are recorded in `warnings`. The result is a `CrawlOutput` containing the normalized root URL, accepted pages, warnings, and errors.
+
+### 4.5 Content extraction
+
+[`lib/extract.ts`](./lib/extract.ts) parses HTML with Cheerio. Links are collected before cleanup so navigation links remain available for discovery. The title is taken from `<title>`, then the first `<h1>`, then `"Untitled page"`.
+
+The extractor removes scripts, styles, SVG/canvas content, forms, controls, navigation, footers, asides, hidden content, and elements whose IDs/classes/ARIA labels look like cookie notices, consent dialogs, newsletter forms, ads, promotions, or social sharing.
+
+It evaluates likely content containers (`main`, `article`, `[role='main']`, `#content`, `.content`, `.post`, `.page`, and `body`) and keeps the candidate with the most structured text. Structured text is collected from headings, paragraphs, list items, blockquotes, and table cells.
+
+This is intentionally heuristic. It is effective for ordinary server-rendered pages but does not execute JavaScript.
+
+### 4.6 Chunking
+
+[`lib/chunk.ts`](./lib/chunk.ts) uses word boundaries instead of model tokens:
+
+| Option | Default |
+| --- | ---: |
+| `targetWords` | 850 |
+| `overlapWords` | 120 |
+| `minChunkWords` | 80 |
+
+The next chunk starts 120 words before the previous chunk ends. A trailing chunk shorter than 80 words is discarded unless it is the page's first chunk. Each chunk preserves its source URL, title, page index, and chunk index:
+
+```ts
+{
+  id: "page-0-chunk-1",
+  url: "https://example.com/docs",
+  title: "Documentation",
+  text: "...",
+  chunkIndex: 1
+}
+```
+
+### 4.7 Embedding and storage
+
+[`lib/embeddings.ts`](./lib/embeddings.ts) sends up to 64 texts per embedding request. Batches after the first wait two seconds to reduce Gemini free-tier rate-limit pressure. Requests use the configured embedding model and are retried up to three times for transient failures.
+
+The crawl route combines each chunk with its embedding and creates:
+
+```ts
+type SiteIndex = {
+  siteId: string;
+  rootUrl: string;
+  hostname: string;
+  indexedAt: string;
+  chunks: IndexedChunk[];
+};
+```
+
+[`lib/vector-store.ts`](./lib/vector-store.ts) stores indexes in a `Map` attached to `globalThis`. The `globalThis` attachment helps preserve state across Next.js development hot reloads, but it is not durable storage. The store also tracks the latest site ID and supports explicit lookup or clearing.
+
+The successful crawl response intentionally contains counts and identifiers, not the complete index:
+
+```ts
+{
+  siteId,
+  rootUrl,
+  pagesCrawled,
+  chunksCreated,
+  errors,
+  warnings
+}
+```
+
+## 5. Chat and retrieval pipeline
+
+### 5.1 Request validation and lookup
+
+[`app/api/chat/route.ts`](./app/api/chat/route.ts) accepts a non-empty question up to 2,000 characters and a required `siteId`. The chat limiter allows 20 requests per IP per 60 seconds.
+
+The route loads the index from `vectorStore`. If the process restarted or the ID is unknown, it returns `404` with a message asking the user to crawl again.
+
+### 5.2 Similarity search
+
+The question is embedded with the same model used for page chunks. `searchIndex` calculates cosine similarity for every stored chunk:
+
+```text
+similarity(a, b) = dot(a, b) / (||a|| * ||b||)
+```
+
+Mismatched or zero-length vectors safely score `0`. Matches are sorted descending and truncated to `TOP_K = 5`.
+
+Each retrieved match contributes:
+
+- source URL;
+- page title;
+- chunk index;
+- similarity score;
+- full chunk text for the model context.
+
+Sources are deduplicated by URL. The UI also receives a short 300-character excerpt for each unique URL so a user can inspect why it was cited.
+
+### 5.3 Grounded generation
+
+The model receives a system instruction to:
+
+- answer only from supplied website excerpts;
+- avoid outside knowledge;
+- clearly say when the answer is missing;
+- cite the provided URLs;
+- remain concise.
+
+The completion uses `temperature: 0` and `stream: true`. `withRetry` retries transient `429`, `503`, rate-limit, overload, connection-reset, and socket-hang-up errors with delays of 1, 2, and 4 seconds by default.
+
+### 5.4 SSE response protocol
+
+The route returns `text/event-stream` with no-cache and keep-alive headers. It emits:
+
+```text
+data: {"type":"token","content":"..."}
+
+data: {"type":"done","sources":[...]}
+```
+
+If streaming fails after the response starts, it emits a typed error event and closes the stream. The client incrementally appends token content to the last assistant message and attaches sources when the `done` event arrives.
+
+The answer is scanned for phrases such as `"not found"`, `"cannot find"`, `"no information"`, and `"not provided"`. When a phrase is detected, the final `sources` array is empty to avoid presenting citations alongside an explicit non-answer.
+
+## 6. Frontend behavior
+
+[`app/page.tsx`](./app/page.tsx) is the only client component. It manages:
+
+- URL and question inputs;
+- crawl and chat loading states;
+- crawl results and warnings;
+- `siteId`;
+- chat history;
+- SSE parsing and incremental assistant content;
+- source links and expandable excerpts.
+
+Starting a new crawl clears the previous result, site ID, errors, and messages. The chat form becomes available after a successful crawl response, even when the crawl contains warnings. The UI shows:
+
+- page count;
+- chunk count;
+- indexed hostname;
+- collapsible warning/error details;
+- streamed assistant text with a blinking caret;
+- source links opening in a new tab;
+- expandable retrieved excerpts.
+
+[`app/layout.tsx`](./app/layout.tsx) supplies metadata, the animated background, and Vercel Analytics. [`app/globals.css`](./app/globals.css) defines the dark glassmorphism cards, plasma background, responsive controls, chat bubbles, animations, and accessibility-focused states.
+
+## 7. Configuration and operations
+
+### Environment variables
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Yes | Gemini credential used by the OpenAI SDK |
+| `GEMINI_API_KEY_MODEL` | Yes | Chat completion model, for example `gemini-2.5-flash` |
+| `GEMINI_EMBEDDING_MODEL` | Yes | Embedding model, for example `gemini-embedding-001` |
+| `OPENAI_BASE_URL` | No | OpenAI-compatible endpoint; defaults to the SDK endpoint if omitted |
+| `LOG_LEVEL` | No | Pino log level; defaults to `info` |
+
+`lib/openai.ts` fails explicitly when the three Gemini variables are missing. The application does not include a committed `.env.local.example`; create `.env.local` locally and never commit credentials.
+
+### Logging
+
+[`lib/logger.ts`](./lib/logger.ts) uses Pino with a `citecrawl-rag` service field and module-scoped child loggers. Development logs are human-readable; production logs are JSON. Crawl and chat routes record validation, rate limiting, durations, retries, retrieval scores, and failures without logging API keys.
+
+### Security and abuse controls
+
+[`next.config.mjs`](./next.config.mjs) adds:
+
+- `X-Frame-Options: DENY`;
+- `X-Content-Type-Options: nosniff`;
+- strict-origin referrer policy;
+- DNS prefetch control;
+- a permissions policy disabling camera, microphone, and geolocation.
+
+Zod validation, same-host crawling, redirect scope checks, robots handling, timeouts, retries, and process-local rate limits reduce common operational risks. For a public multi-instance deployment, replace the in-memory rate limiter and vector store with shared services.
+
+## 8. Testing and evaluation
+
+The unit tests cover deterministic core behavior:
+
+- [`__tests__/chunk.test.ts`](./__tests__/chunk.test.ts): empty text, single/multiple chunks, trailing fragments, metadata, and unique IDs;
+- [`__tests__/normalizeUrl.test.ts`](./__tests__/normalizeUrl.test.ts): protocols, hosts, fragments, tracking parameters, ports, slashes, relative links, and query ordering;
+- [`__tests__/vectorStore.test.ts`](./__tests__/vectorStore.test.ts): identical, orthogonal, opposite, invalid, and zero vectors plus top-K ordering.
+
+Run:
 
 ```bash
-GEMINI_API_KEY=AIzaSy...          # Your Google Gemini API key
-GEMINI_API_KEY_MODEL=gemini-2.5-flash  # Chat model name
-GEMINI_EMBEDDING_MODEL=text-embedding-004  # Embedding model name
-OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
-# ↑ Points the OpenAI SDK at Gemini's OpenAI-compatible endpoint
+npm run typecheck
+npm test
+npm run build
 ```
 
----
+[`eval/run.ts`](./eval/run.ts) is a live smoke test. It crawls each site in [`eval/examples.json`](./eval/examples.json), embeds its chunks, asks each question through [`lib/rag.ts`](./lib/rag.ts), prints answers and sources, and optionally checks whether a source URL contains `expectedSourceHint`. It is not a benchmark and requires network access plus valid Gemini credentials.
 
-### `types/robots-parser.d.ts`
-Manual TypeScript type declaration for the `robots-parser` package (which has no built-in types).
+## 9. Docker deployment
 
-```ts
-declare module "robots-parser" {
-  export interface RobotsParser {
-    isAllowed(url: string, userAgent?: string): boolean | undefined;
-    getCrawlDelay(userAgent?: string): number | undefined;
-  }
-  export default function robotsParser(url: string, contents: string): RobotsParser;
-}
+The `Dockerfile` uses three stages:
+
+1. `deps`: installs exact lockfile dependencies with `npm ci --legacy-peer-deps`;
+2. `builder`: copies source and runs `npm run build`;
+3. `runner`: copies the standalone Next.js output, runs as non-root user `nextjs`, and exposes port 3000.
+
+`docker-compose.yml` reads `.env.local`, sets production mode, maps `3000:3000`, restarts unless stopped, and checks `http://localhost:3000` with `wget`.
+
+```bash
+docker compose up --build
+docker compose down
 ```
 
----
-
-### `lib/types.ts`
-**Central type definitions** — the "contract" all files agree on.
-
-```ts
-// How the crawler should behave
-type CrawlConfig = { maxPages, maxDepth, requestDelayMs, fetchTimeoutMs, minPageWords, userAgent }
-
-// One successfully crawled page
-type CrawledPage = { url, title, text, depth }
-
-// Results of a full crawl session
-type CrawlOutput = { rootUrl, pages: CrawledPage[], errors, warnings }
-
-// A text slice of a page (~850 words)
-type TextChunk = { id, url, title, text, chunkIndex }
-
-// TextChunk + its AI vector representation
-type IndexedChunk = TextChunk & { embedding: number[] }
-
-// The entire indexed website saved in memory
-type SiteIndex = { siteId, rootUrl, hostname, indexedAt, chunks: IndexedChunk[] }
-
-// One search result from the vector store
-type RetrievalMatch = { chunk: IndexedChunk, score: number }
-
-// A source link shown to the user
-type Source = { url, title }
-
-// API response shapes
-type CrawlApiResponse = { siteId, rootUrl, pagesCrawled, chunksCreated, errors, warnings, siteIndex }
-type ChatApiResponse  = { answer: string, sources: Source[] }
-```
-
----
-
-### `lib/openai.ts`
-Creates the AI client. Uses the OpenAI SDK but points it at Google Gemini's OpenAI-compatible API.
-
-```ts
-export function getOpenAIClient(): OpenAI {
-  return new OpenAI({
-    apiKey: requireEnv("GEMINI_API_KEY"),   // Your Gemini key
-    baseURL: process.env.OPENAI_BASE_URL    // Gemini's OpenAI-compatible endpoint
-  });
-}
-export function getChatModel()      { return requireEnv("GEMINI_API_KEY_MODEL"); }
-export function getEmbeddingModel() { return requireEnv("GEMINI_EMBEDDING_MODEL"); }
-// requireEnv() throws a clear error if a variable is missing from .env.local
-```
-
----
-
-### `lib/robots.ts`
-Fetches `robots.txt` and returns a policy object the crawler uses to check permissions.
-
-```ts
-export async function loadRobotsPolicy(origin, userAgent): Promise<RobotsPolicy> {
-  // 1. Fetch https://origin/robots.txt (8s timeout)
-  // 2. If 404 → allow everything (no robots.txt = no restrictions)
-  // 3. If other error → allow everything + add warning
-  // 4. If success → parse with robots-parser:
-  return {
-    isAllowed: (url) => parser.isAllowed(url, userAgent) !== false,
-    // "!== false" means: undefined (not mentioned) counts as allowed
-    crawlDelayMs: crawlDelaySeconds * 1000,  // Convert seconds → ms
-    warnings
-  };
-}
-```
-
----
-
-### `lib/extract.ts`
-Parses raw HTML into clean, readable text and a list of links.
-
-```ts
-export function extractPage(html: string): ExtractedPage {
-  const $ = cheerio.load(html);           // Parse HTML like browser DOM
-
-  const links = $("a[href]")              // Collect all hyperlinks first
-    .map((_, a) => $(a).attr("href")).get().filter(Boolean);
-
-  const title = $("title").first().text() || $("h1").first().text() || "Untitled page";
-
-  // Remove noise: scripts, styles, navs, footers, cookie banners, ads...
-  $("script,style,noscript,svg,iframe,nav,footer,form,button,aside").remove();
-  $("[role='navigation'],[role='banner'],[aria-hidden='true']").remove();
-  // Also removes elements whose id/class contains: cookie, gdpr, popup, modal, ad-...
-
-  // Try content selectors in order of preference
-  const candidates = ["main","article","[role='main']","#content",".content","body"];
-  let bestText = "";
-  for (const sel of candidates) {
-    $(sel).each((_, el) => {
-      const text = getStructuredText($, el); // Extracts h1-h6, p, li, td, th
-      if (text.length > bestText.length) bestText = text;  // Keep longest
-    });
-  }
-
-  return { title, text: cleanWhitespace(bestText), links };
-}
-```
-
----
-
-### `lib/crawler.ts`
-**BFS web crawler** — visits pages level by level, staying on the same domain, respecting robots.txt and polite delays.
-
-```ts
-export const DEFAULT_CRAWL_CONFIG = {
-  maxPages: 10,         // Visit at most 10 pages
-  maxDepth: 2,          // Follow links up to 2 levels deep
-  requestDelayMs: 700,  // Wait 700ms between requests
-  fetchTimeoutMs: 12_000, // Give up on slow pages after 12s
-  minPageWords: 80,     // Skip pages with fewer than 80 words
-  userAgent: "ChatWithWebsiteRAG/1.0 ..."
-};
-
-export async function crawlSite(inputUrl, overrides): Promise<CrawlOutput> {
-  const config = { ...DEFAULT_CRAWL_CONFIG, ...overrides };
-  const rootUrl = normalizeUrl(inputUrl);   // Clean & validate URL
-  const robots  = await loadRobotsPolicy(origin, config.userAgent);
-
-  const queue   = [{ url: rootUrl, depth: 0 }];  // BFS queue
-  const visited = new Set();   // Prevents revisiting URLs
-  const queued  = new Set();   // Prevents adding duplicates to queue
-
-  while (queue.length > 0 && requestedPages < config.maxPages) {
-    const { url, depth } = queue.shift();  // Take next URL (BFS = FIFO)
-
-    // Skip if: visited, wrong domain, disallowed by robots.txt, too deep
-    if (visited.has(url) || !sameHostname(url) || !robots.isAllowed(url)) continue;
-    visited.add(url);
-
-    await sleep(politeDelay);              // Wait between requests
-    const response = await fetchWithTimeout(url, 12_000);
-    if (!response.ok || !isHTML(response)) continue;
-
-    const { title, text, links } = extractPage(await response.text());
-    if (wordCount(text) >= config.minPageWords) pages.push({ url, title, text, depth });
-
-    if (depth < config.maxDepth) {
-      // Add discovered same-domain links to queue
-      for (const href of links) {
-        const next = normalizeUrl(href, url);  // Resolve relative URLs
-        if (next && sameHostname(next) && !queued.has(next)) {
-          queued.add(next);
-          queue.push({ url: next, depth: depth + 1 });
-        }
-      }
-    }
-  }
-  return { rootUrl, pages, errors, warnings };
-}
-
-// normalizeUrl() standardises URLs:
-//   - Lowercases hostname
-//   - Removes #fragments, default ports, trailing slashes
-//   - Strips tracking params (utm_*, fbclid, gclid)
-//   - Sorts remaining query params (so ?a=1&b=2 == ?b=2&a=1)
-```
-
----
-
-### `lib/chunk.ts`
-Splits long page text into overlapping chunks so the AI can index and retrieve pieces precisely.
-
-```ts
-export const DEFAULT_CHUNK_OPTIONS = {
-  targetWords:  850,  // Each chunk is ~850 words
-  overlapWords: 120,  // Last 120 words of chunk N appear at start of chunk N+1
-  minChunkWords: 80   // Discard tiny trailing chunks
-};
-
-export function chunkPage(page, pageIndex, options): TextChunk[] {
-  const allWords = page.text.split(/\s+/).filter(Boolean);
-  const chunks = [];
-  let start = 0, chunkIndex = 0;
-
-  while (start < allWords.length) {
-    const end   = Math.min(start + config.targetWords, allWords.length);
-    const slice = allWords.slice(start, end);  // Get current chunk words
-
-    if (slice.length >= config.minChunkWords || chunks.length === 0) {
-      chunks.push({
-        id: `page-${pageIndex}-chunk-${chunkIndex}`,
-        url: page.url, title: page.title,
-        text: slice.join(" "), chunkIndex
-      });
-      chunkIndex++;
-    }
-
-    if (end === allWords.length) break;  // Done with this page
-
-    // Overlap: next chunk starts 120 words before end of current chunk
-    start = Math.max(end - config.overlapWords, start + 1);
-  }
-  return chunks;
-}
-
-// chunkPages() just flatMaps chunkPage() over all pages
-```
-
-**Why overlap?** A concept spanning the boundary of two chunks would be missing from both. Overlap ensures boundary content is fully captured in at least one chunk.
-
----
-
-### `lib/embeddings.ts`
-Converts text into **vectors** — arrays of numbers representing semantic meaning.
-
-```ts
-const EMBEDDING_BATCH_SIZE = 64;  // Send 64 texts per API call
-
-export async function embedTexts(texts: string[]): Promise<number[][]> {
-  const embeddings: number[][] = [];
-
-  for (let i = 0; i < texts.length; i += 64) {
-    if (i > 0) await sleep(2000);   // 2s delay between batches (Gemini rate limit)
-
-    const batch = texts.slice(i, i + 64);
-    const response = await client.embeddings.create({ model, input: batch, encoding_format: "float" });
-
-    // Sort by index to preserve original order, then extract the number arrays
-    const sorted = [...response.data].sort((a, b) => a.index - b.index);
-    embeddings.push(...sorted.map(item => item.embedding));
-  }
-  return embeddings;
-}
-
-export async function embedQuery(question: string): Promise<number[]> {
-  const [embedding] = await embedTexts([question]);
-  return embedding;  // Returns a single vector for the question
-}
-```
-
----
-
-### `lib/vector-store.ts`
-**In-memory store** for all indexed sites. Also implements cosine similarity search.
-
-```ts
-// Attached to globalThis so it survives Next.js hot-reloads in dev mode
-const globalForStore = globalThis as { __chatWithWebsiteStore?: StoreState };
-
-export const vectorStore = {
-  save(index: SiteIndex) { state.indexes.set(index.siteId, index); },
-  get(siteId?)           { return state.indexes.get(siteId ?? state.latestSiteId); },
-  clear()                { state.indexes.clear(); }
-};
-
-// Cosine similarity formula: dot(a,b) / (|a| × |b|)
-// Result: 0 = unrelated, 1 = identical meaning
-export function cosineSimilarity(a: number[], b: number[]): number {
-  let dot = 0, normA = 0, normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot  += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  return (normA && normB) ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
-}
-
-// Score every chunk, sort by score, return top K
-export function searchIndex(index: SiteIndex, queryEmbedding: number[], topK = 5): RetrievalMatch[] {
-  return index.chunks
-    .map(chunk => ({ chunk, score: cosineSimilarity(queryEmbedding, chunk.embedding) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, topK);
-}
-```
-
----
-
-### `lib/rag.ts`
-**Orchestrates the full RAG pipeline** — from question → relevant chunks → AI answer.
-
-```ts
-export async function answerQuestion(question, siteIndex): Promise<ChatApiResponse> {
-  // STEP 1 — Embed the question
-  const queryEmbedding = await embedQuery(question);
-
-  // STEP 2 — Retrieve top 5 most similar chunks
-  const matches = searchIndex(siteIndex, queryEmbedding, 5);
-  if (matches.length === 0) return { answer: "Could not find that information.", sources: [] };
-
-  // STEP 3 — Build context block for the prompt
-  const context = matches.map((m, i) =>
-    `SOURCE ${i+1}\nURL: ${m.chunk.url}\nTitle: ${m.chunk.title}\nExcerpt:\n${m.chunk.text}`
-  ).join("\n\n---\n\n");
-
-  // STEP 4 — Call Gemini chat API
-  const completion = await client.chat.completions.create({
-    model, temperature: 0,  // temperature:0 = deterministic/factual
-    messages: [
-      { role: "system", content:
-        "Answer only from the provided website excerpts.\n" +
-        "Do not use outside knowledge.\n" +
-        "If the answer is missing, say so clearly.\n" +
-        "Cite sources using the provided URLs." },
-      { role: "user", content: `Question: ${question}\n\nWebsite excerpts:\n${context}` }
-    ]
-  });
-
-  const answer = completion.choices[0]?.message?.content?.trim() || "Could not find information.";
-
-  // STEP 5 — Suppress sources if answer is "not found"
-  const NOT_FOUND = ["not contain","not found","cannot find","no information","not mention","i'm sorry"];
-  const isNotFound = NOT_FOUND.some(p => answer.toLowerCase().includes(p));
-
-  return { answer, sources: isNotFound ? [] : uniqueSources(matches) };
-  // uniqueSources() deduplicates: multiple chunks from same page → one source link
-}
-```
-
----
-
-### `app/api/crawl/route.ts`
-**POST /api/crawl** — the server endpoint that runs the full crawl-chunk-embed-save pipeline.
-
-```ts
-export const runtime = "nodejs";      // Use Node.js (not Edge) — required for robots-parser
-export const dynamic = "force-dynamic"; // Never cache this route
-
-export async function POST(request: NextRequest) {
-  const { url, maxPages, maxDepth } = await request.json();
-
-  // Validate & sanitize inputs (clampNumber ensures safe integer in [min, max])
-  const crawl   = await crawlSite(url, { maxPages: clamp(maxPages, 10, 1, 50), maxDepth: clamp(maxDepth, 2, 0, 4) });
-  const chunks  = chunkPages(crawl.pages);   // Split pages into chunks
-  if (chunks.length === 0) return error422("No useful text found");
-
-  const embeddings = await embedTexts(chunks.map(c => c.text));  // Vectorize all chunks
-  const indexedChunks = chunks.map((c, i) => ({ ...c, embedding: embeddings[i] }));
-
-  const siteIndex: SiteIndex = {
-    siteId: `${hostname}-${Date.now()}`,  // Unique ID
-    rootUrl, hostname,
-    indexedAt: new Date().toISOString(),
-    chunks: indexedChunks
-  };
-
-  vectorStore.save(siteIndex);  // Store in server memory
-
-  return NextResponse.json({ siteId, rootUrl, pagesCrawled, chunksCreated, errors, warnings, siteIndex });
-  // Error handling translates 503/429/401 codes into friendly user messages
-}
-```
-
----
-
-### `app/api/chat/route.ts`
-**POST /api/chat** — receives the question + site index from the browser and returns an AI answer.
-
-```ts
-export async function POST(request: NextRequest) {
-  const { question, siteIndex } = await request.json();
-
-  // Validate: question must not be empty, siteIndex must exist
-  if (!question) return error400("Question is required.");
-  if (!siteIndex) return error400("No crawled site index. Crawl a website first.");
-
-  // Run the RAG pipeline — siteIndex is sent from browser (avoids server-side lookup)
-  const result = await answerQuestion(question, siteIndex as SiteIndex);
-  return NextResponse.json(result);  // { answer, sources[] }
-
-  // Error handling translates 503/429/401 into friendly messages
-}
-```
-
----
-
-### `app/layout.tsx`
-Root HTML shell. Wraps every page. Sets browser tab title and meta description.
-
-```tsx
-export const metadata = {
-  title: "Chat with a Website",
-  description: "Crawl a website and ask grounded questions with source links."
-};
-
-export default function RootLayout({ children }) {
-  return (
-    <html lang="en">
-      <body>{children}</body>   {/* children = whatever page is active */}
-    </html>
-  );
-}
-// globals.css is imported here → applied to all pages
-```
-
----
----
-
-### `app/page.tsx`
-**Main UI** — the entire chat interface. A single client component managing all state.
-
-```tsx
-"use client";  // Required: this component uses hooks and event handlers
-
-export default function HomePage() {
-  // ── State ─────────────────────────────────────────────────────
-  const [url, setUrl]             = useState("");            // URL input
-  const [crawlResult, setCrawlResult] = useState(null);     // Crawl summary stats
-  const [siteIndex, setSiteIndex]   = useState(null);       // Full index (for chat)
-  const [crawlError, setCrawlError] = useState(null);       // Error to display
-  const [isCrawling, setIsCrawling] = useState(false);      // Loading state
-  const [question, setQuestion]   = useState("");           // Chat input
-  const [messages, setMessages]   = useState([]);           // Chat history
-  const [isAnswering, setIsAnswering] = useState(false);    // Loading state
-  const [chatError, setChatError]   = useState(null);       // Error to display
-
-  // ── Crawl Handler ─────────────────────────────────────────────
-  async function handleCrawl(event) {
-    event.preventDefault();  // Prevent page reload
-    setIsCrawling(true); setCrawlResult(null); setMessages([]);
-
-    const response = await fetch("/api/crawl", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url })
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
-
-    setSiteIndex(data.siteIndex);  // Store full index for chat requests
-    setCrawlResult(data);          // Store summary to show stats
-    setIsCrawling(false);
-  }
-
-  // ── Chat Handler ──────────────────────────────────────────────
-  async function handleAsk(event) {
-    event.preventDefault();
-    setMessages(curr => [...curr, { role: "user", content: question }]);
-    setQuestion(""); setIsAnswering(true);
-
-    const response = await fetch("/api/chat", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, siteIndex })  // Send full index back to server
-    });
-    const data = await response.json();
-
-    setMessages(curr => [...curr, { role: "assistant", content: data.answer, sources: data.sources }]);
-    setIsAnswering(false);
-  }
-
-  // ── Render ────────────────────────────────────────────────────
-  return (
-    <main>
-      {/* Section 1: Header card */}
-      {/* Section 2: Crawl form + stats cards + warnings collapsible */}
-      {/* Section 3: Chat messages + ask form  (shown only after crawl) */}
-    </main>
-  );
-}
-
-// StatusCard: shows a label + big value (e.g. "Pages crawled: 10")
-function StatusCard({ label, value }) { /* ... */ }
-
-// MessageBubble: user messages align right (indigo), assistant align left (white card)
-// Assistant bubbles show source links below the answer text
-function MessageBubble({ message }) {
-  const isUser = message.role === "user";
-  return (
-    <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
-      <div className={isUser ? "bg-slate-950 text-white" : "bg-white text-slate-900 shadow-sm"}>
-        <div className="whitespace-pre-wrap">{message.content}</div>
-        {/* Sources: only for assistant messages with sources[] */}
-        {!isUser && message.sources?.map(src =>
-          <a href={src.url} target="_blank">{src.title || src.url}</a>
-        )}
-      </div>
-    </div>
-  );
-}
-```
-
----
-
-### `eval/examples.json`
-Test data for the offline evaluation script.
-
-```json
-[
-  {
-    "siteUrl": "https://example.com",
-    "questions": [
-      {
-        "question": "What is this website used for?",
-        "expectedSourceHint": "example.com"  // Source URL must contain this string
-      }
-    ]
-  }
-]
-```
-
----
-
-### `eval/run.ts`
-Runs the RAG pipeline from the **command line** (`npm run eval`) — no browser needed. Used for testing.
-
-```ts
-async function indexSite(siteUrl): Promise<SiteIndex> {
-  // Same pipeline as /api/crawl: crawl → chunk → embed → return index
-  const crawl   = await crawlSite(siteUrl, { maxPages: 10, maxDepth: 1 });
-  const chunks  = chunkPages(crawl.pages);
-  const embeddings = await embedTexts(chunks.map(c => c.text));
-  return { siteId: `eval-${hostname}-${Date.now()}`, ..., chunks: indexedChunks };
-}
-
-async function main() {
-  for (const example of examples) {
-    const index = await indexSite(example.siteUrl);  // Crawl & index
-
-    for (const { question, expectedSourceHint } of example.questions) {
-      const result = await answerQuestion(question, index);  // RAG answer
-
-      console.log("Question:", question);
-      console.log("Answer:", result.answer);
-      console.log("Sources:", result.sources.map(s => s.url).join(", "));
-
-      // Check if any source URL contains the expected hint
-      if (expectedSourceHint) {
-        const matched = result.sources.some(s => s.url.includes(expectedSourceHint));
-        console.log("Expected source matched:", matched ? "yes" : "no");
-      }
-    }
-  }
-}
-main().catch(err => { console.error(err); process.exit(1); });
-```
-
----
-
-## 6. Step-by-Step Workflow
-
-### Phase 1 — Crawl (User clicks "Crawl Site")
-
-```
-1.  User types URL → page.tsx sends POST /api/crawl
-2.  crawl/route.ts receives request, validates URL
-3.  robots.ts fetches robots.txt → builds permission policy
-4.  crawler.ts starts BFS loop:
-      a. Dequeue next URL
-      b. Check: not visited, same domain, robots allowed
-      c. Sleep polite delay (≥700ms)
-      d. Fetch page (12s timeout)
-      e. extract.ts: remove boilerplate → get clean text + links
-      f. If ≥80 words → save as CrawledPage
-      g. Enqueue discovered links (if depth < maxDepth)
-      h. Stop when queue empty or 10 pages visited
-5.  chunk.ts splits all pages into ~850-word chunks (120-word overlap)
-6.  embeddings.ts sends chunks to Gemini → each gets a number[] vector
-7.  vector-store.ts saves SiteIndex (all chunks + vectors) in memory
-8.  Return { siteId, pagesCrawled, chunksCreated, siteIndex } to browser
-9.  page.tsx shows stats cards + reveals chat section
-```
-
-### Phase 2 — Chat (User asks a question)
-
-```
-1.  User types question → page.tsx sends POST /api/chat { question, siteIndex }
-2.  chat/route.ts validates inputs
-3.  rag.ts → embedQuery(question) → question becomes a vector
-4.  vector-store.ts → cosineSimilarity(questionVec, each chunk) → top 5 chunks
-5.  rag.ts → format top 5 as SOURCE blocks with URL, title, excerpt
-6.  Gemini chat API called with:
-      system: "Answer only from the provided excerpts, cite sources"
-      user:   "Question: ... \n Website excerpts: [5 chunks]"
-7.  Gemini returns grounded answer
-8.  If answer says "not found" → suppress source links
-9.  Return { answer, sources[] } to browser
-10. page.tsx adds assistant bubble with answer + clickable source links
-```
-
----
-
-## 7. Key Concepts
-
-| Concept | Simple Explanation |
-|---------|-------------------|
-| **Embedding** | Text converted to numbers. Similar meaning → similar numbers. "AI pricing" and "cost of AI" are close in vector space. |
-| **Cosine Similarity** | Measures the angle between two vectors. Angle ≈ 0° → score ≈ 1 (same meaning). Angle ≈ 90° → score ≈ 0 (unrelated). |
-| **BFS Crawl** | Visit all pages at depth 1 before depth 2. Like exploring a building floor by floor. |
-| **Chunking** | Split long pages into ~850-word pieces so the AI can index and retrieve precise sections. |
-| **Overlap** | The last 120 words of chunk N are also the first 120 words of chunk N+1. Prevents content being "cut in half" at a boundary. |
-| **globalThis store** | Next.js hot-reload resets module variables. Storing the index on `globalThis` makes it survive reloads. |
-| **SiteIndex in body** | The browser sends the full index back with each chat request. Simpler than a server-side session — no lookup needed. |
-| **temperature: 0** | Makes the AI deterministic and factual — no creative guessing, just information from the provided excerpts. |
-
----
-
-*Built with Next.js 14 · React 18 · TypeScript · Gemini AI · Cheerio*
+Documentation is excluded from the production image by `.dockerignore`, and evaluation files are not needed at runtime.
+
+## 10. Current limitations and sensible next steps
+
+1. **Durable/shared indexes:** move `SiteIndex` data to persistent shared storage.
+2. **Browser rendering:** add an opt-in Playwright worker for JavaScript-heavy pages.
+3. **Sitemaps and background jobs:** discover larger sites efficiently and avoid holding a request open for a full crawl.
+4. **Better retrieval:** add hybrid search, metadata filtering, or a reranker.
+5. **Evaluation quality:** track retrieval recall, answer faithfulness, latency, and rate-limit behavior with a larger labeled dataset.
+6. **Distributed limits:** replace the local sliding-window map with Redis or Upstash.
+7. **User/site management:** add authentication and explicit multi-site lifecycle management.
+
+The current implementation is deliberately small and understandable: it provides a complete crawl → index → retrieve → stream workflow without requiring a database or worker system.
