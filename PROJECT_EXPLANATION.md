@@ -131,7 +131,7 @@ The normalized URL is used for both scope checks and deduplication.
 [`lib/robots.ts`](./lib/robots.ts) fetches `/robots.txt` with an eight-second timeout. Missing or unavailable policies do not stop the crawl; they create a warning and fall back to permissive behavior with the normal delay. When a policy is available:
 
 - `robots-parser` decides whether a URL is allowed;
-- a configured `Crawl-delay` is converted to milliseconds;
+- a configured `Crawl-delay` is converted to milliseconds and respected; if the next pause does not fit in the time left, the crawl ends with the pages already read;
 - the effective delay is `max(700 ms, configured delay)`.
 
 The user agent is:
@@ -153,7 +153,7 @@ For each entry it:
 
 1. checks depth, hostname, visited state, and robots permission;
 2. waits for the effective polite delay;
-3. fetches with a 12-second abort timeout and follows redirects;
+3. fetches with a 12-second limit that includes the page body, within a 60-second limit for the whole crawl, and follows redirects;
 4. rejects failed responses, redirects outside the original hostname, and redirects to pages that `robots.txt` blocks or that were already read. The first page may switch between `example.com` and `www.example.com`; the crawl then continues on that hostname with its own `robots.txt`;
 5. accepts only HTML or XHTML content types;
 6. extracts text and links;

@@ -1,14 +1,16 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Response } from "undici";
 import { extractPage } from "./extract";
-import { BlockedAddressError, publicFetch } from "./public-fetch";
+import { BlockedAddressError, publicFetch, readText } from "./public-fetch";
 import { loadRobotsPolicy } from "./robots";
-import type { CrawlConfig, CrawlOutput, CrawledPage } from "./types";
+import type { CrawlConfig, CrawlOutput, CrawlProgress, CrawledPage } from "./types";
 
 export const DEFAULT_CRAWL_CONFIG: CrawlConfig = {
   maxPages: 10,
   maxDepth: 2,
   requestDelayMs: 700,
   fetchTimeoutMs: 12_000,
+  timeLimitMs: 60_000,
   minPageWords: 80,
   userAgent: "ChatWithWebsiteRAG/1.0 (+https://local.dev; respectful take-home crawler)"
 };
@@ -28,27 +30,6 @@ const TRACKING_PARAMS = [
 
 function wordCount(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
-}
-
-/** Read at most MAX_PAGE_BYTES (after decompression) so one page cannot fill the server's memory. */
-async function readPage(response: Response): Promise<{ html: string; truncated: boolean }> {
-  const decoder = new TextDecoder();
-  let html = "";
-  let remaining = MAX_PAGE_BYTES;
-
-  for await (const chunk of response.body ?? []) {
-    const bytes: Uint8Array = chunk;
-    html += decoder.decode(bytes.subarray(0, remaining), { stream: true });
-    remaining -= bytes.length;
-    // Leaving the loop also cancels the rest of the download.
-    if (remaining < 0) return { html, truncated: true };
-  }
-
-  return { html: html + decoder.decode(), truncated: false };
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function normalizeUrl(rawUrl: string, baseUrl?: string): string | null {
@@ -99,8 +80,19 @@ function useSiteHostname(url: string, hostname: string): string {
   return parsed.toString();
 }
 
-export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig> = {}): Promise<CrawlOutput> {
+type CrawlOptions = {
+  /** Aborting stops the crawl, and crawlSite throws. */
+  signal?: AbortSignal;
+  onProgress?: (progress: CrawlProgress) => void;
+};
+
+export async function crawlSite(
+  inputUrl: string,
+  overrides: Partial<CrawlConfig> = {},
+  { signal, onProgress }: CrawlOptions = {}
+): Promise<CrawlOutput> {
   const config = { ...DEFAULT_CRAWL_CONFIG, ...overrides };
+  const deadline = Date.now() + config.timeLimitMs;
   let rootUrl = normalizeUrl(inputUrl);
 
   if (!rootUrl) {
@@ -109,7 +101,7 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
 
   const root = new URL(rootUrl);
   let hostname = root.hostname;
-  let robots = await loadRobotsPolicy(root.origin, config.userAgent);
+  let robots = await loadRobotsPolicy(root.origin, config.userAgent, signal);
   const warnings = [...robots.warnings];
   const errors: string[] = [];
   const pages: CrawledPage[] = [];
@@ -122,6 +114,7 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
   let redirectedTo: string | undefined;
 
   while (queue.length > 0 && requestedPages < config.maxPages) {
+    signal?.throwIfAborted();
     const current = queue.shift();
     if (!current || current.depth > config.maxDepth || visited.has(current.url)) {
       continue;
@@ -138,13 +131,20 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
       continue;
     }
 
-    requestedPages += 1;
-
     const effectiveDelayMs = Math.max(config.requestDelayMs, robots.crawlDelayMs ?? 0);
-    const sinceLastRequest = Date.now() - lastRequestAt;
-    if (lastRequestAt > 0 && sinceLastRequest < effectiveDelayMs) {
-      await sleep(effectiveDelayMs - sinceLastRequest);
+    const waitMs = lastRequestAt > 0 ? Math.max(0, lastRequestAt + effectiveDelayMs - Date.now()) : 0;
+    // Respect the pause a site asks for. When it does not fit in the time left, stop now.
+    if (Date.now() + waitMs >= deadline) {
+      const reason = effectiveDelayMs > config.requestDelayMs
+        ? `This site asks for a ${effectiveDelayMs / 1000}-second pause between pages`
+        : "This site took a long time to read";
+      warnings.push(`${reason}, so crawling stopped early. Pages read: ${pages.length}.`);
+      break;
     }
+
+    requestedPages += 1;
+    onProgress?.({ stage: "reading", page: requestedPages, maxPages: config.maxPages });
+    if (waitMs > 0) await sleep(waitMs, undefined, { signal });
 
     let response: Response;
     try {
@@ -155,9 +155,10 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
             "User-Agent": config.userAgent,
             Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
           },
-          redirect: "follow"
+          redirect: "follow",
+          signal
         },
-        config.fetchTimeoutMs
+        Math.min(config.fetchTimeoutMs, Math.max(1, deadline - Date.now()))
       );
       lastRequestAt = Date.now();
     } catch (error) {
@@ -180,7 +181,7 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
       if (withoutWww(final.hostname) === withoutWww(hostname)) {
         rootUrl = finalUrl;
         hostname = final.hostname;
-        robots = await loadRobotsPolicy(final.origin, config.userAgent);
+        robots = await loadRobotsPolicy(final.origin, config.userAgent, signal);
         warnings.push(...robots.warnings);
       } else {
         redirectedTo = final.hostname;
@@ -208,9 +209,9 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
       continue;
     }
 
-    let page: { html: string; truncated: boolean };
+    let page: { text: string; truncated: boolean };
     try {
-      page = await readPage(response);
+      page = await readText(response, MAX_PAGE_BYTES);
     } catch (error) {
       const message = error instanceof Error ? error.message : "unknown error";
       errors.push(`Failed to read ${finalUrl}: ${message}`);
@@ -220,7 +221,7 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
     if (page.truncated) {
       warnings.push(`Read only the first ${MAX_PAGE_BYTES / 1_000_000} MB of ${finalUrl}`);
     }
-    const extracted = extractPage(page.html);
+    const extracted = extractPage(page.text);
 
     if (wordCount(extracted.text) >= config.minPageWords) {
       pages.push({
@@ -253,5 +254,6 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
     }
   }
 
+  signal?.throwIfAborted();
   return { rootUrl, pages, errors, warnings, redirectedTo };
 }

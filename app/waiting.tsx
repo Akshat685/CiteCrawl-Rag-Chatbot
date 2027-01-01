@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 const SLOW_AFTER_SECONDS = 15;
 
 /** Waiting text with a running timer, so a long wait never looks frozen. */
-export function Waiting({ text, slowText }: { text: string; slowText: string }) {
+export function Waiting({ text, slowText = text }: { text: string; slowText?: string }) {
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {

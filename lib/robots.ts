@@ -1,5 +1,7 @@
 import robotsParser from "robots-parser";
-import { publicFetch } from "./public-fetch";
+import { publicFetch, readText } from "./public-fetch";
+
+const MAX_ROBOTS_BYTES = 500_000;
 
 export type RobotsPolicy = {
   isAllowed: (url: string) => boolean;
@@ -7,7 +9,7 @@ export type RobotsPolicy = {
   warnings: string[];
 };
 
-export async function loadRobotsPolicy(origin: string, userAgent: string): Promise<RobotsPolicy> {
+export async function loadRobotsPolicy(origin: string, userAgent: string, signal?: AbortSignal): Promise<RobotsPolicy> {
   const robotsUrl = new URL("/robots.txt", origin).toString();
   const warnings: string[] = [];
 
@@ -16,7 +18,8 @@ export async function loadRobotsPolicy(origin: string, userAgent: string): Promi
       robotsUrl,
       {
         headers: { "User-Agent": userAgent, Accept: "text/plain,*/*" },
-        redirect: "follow"
+        redirect: "follow",
+        signal
       },
       8_000
     );
@@ -31,7 +34,7 @@ export async function loadRobotsPolicy(origin: string, userAgent: string): Promi
       return { isAllowed: () => true, warnings };
     }
 
-    const text = await response.text();
+    const { text } = await readText(response, MAX_ROBOTS_BYTES);
     const parser = robotsParser(robotsUrl, text);
     const crawlDelaySeconds = parser.getCrawlDelay(userAgent);
 

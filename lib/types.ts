@@ -3,9 +3,15 @@ export type CrawlConfig = {
   maxDepth: number;
   requestDelayMs: number;
   fetchTimeoutMs: number;
+  /** Stop after this long and keep the pages already read. */
+  timeLimitMs: number;
   minPageWords: number;
   userAgent: string;
 };
+
+export type CrawlProgress =
+  | { stage: "reading"; page: number; maxPages: number }
+  | { stage: "indexing"; passages: number };
 
 export type CrawledPage = {
   url: string;

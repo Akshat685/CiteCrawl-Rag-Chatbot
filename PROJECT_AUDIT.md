@@ -166,7 +166,7 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 | BUG-2 (FIXED) | P1 | CONFIRMED | Whole pages are deleted because of harmless class names | `lib/extract.ts:36` | with SEC-2 |
 | BUG-3 (FIXED) | P1 | CONFIRMED | Sites that redirect to another hostname fail, such as `example.com` to `www.example.com` | `lib/crawler.ts:155` | 2 h |
 | BUG-4 (FIXED) | P1 | CONFIRMED | Correct answers lose all their sources | `app/api/chat/route.ts:196-209` | 2–3 h |
-| REL-1 | P1 | CONFIRMED | A crawl has no total time or size limit and cannot be stopped | `lib/crawler.ts:33-42,101,168` | 4 h |
+| REL-1 (FIXED) | P1 | CONFIRMED | A crawl has no total time or size limit and cannot be stopped | `lib/crawler.ts:33-42,101,168` | 4 h |
 | REL-2 (FIXED) | P1 | CONFIRMED (loss on restart, growth) / LIKELY (Vercel) | Indexes live only in memory and never expire | `lib/vector-store.ts:8-24` | 1–2 days |
 | PRIV-1 (FIXED) | P1 | CONFIRMED | No privacy notice, while questions go to Google and analytics run | `app/header.tsx:61`, `app/layout.tsx` | 3 h |
 | SEC-5 | P2 | CONFIRMED | Raw provider errors reach the browser | `api/chat/route.ts:220-224,242-251`, `api/crawl/route.ts:147` | 1 h |
@@ -378,6 +378,8 @@ Send only the cited sources if you prefer, but then include each source's origin
 **Test.** The sentence above must keep its source. "I could not find that information" with no citation must return none.
 
 ### REL-1. A crawl can run for a very long time
+
+> **Status: FIXED, not committed.** Each page has 12 s including its body, and a crawl has 60 s, after which the pages already read are indexed. `Crawl-delay` is respected, but a pause that does not fit in the time left ends the crawl. Visitors see which page is being read and can cancel, which also stops site and AI calls. `vercel.json` turns on cancellation for Vercel (not tested there). The progress and cancel parts of UX-1, and BUG-6 for the crawl route, are fixed too. The text below describes the code before the fix.
 
 **Proof**
 - A page that sent its body slowly was accepted after **25.4 s**, although the timeout is 12 s. The timer is cleared as soon as headers arrive (`crawler.ts:36-41`).

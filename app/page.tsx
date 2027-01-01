@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { CrawlApiResponse } from "@/lib/types";
+import type { CrawlApiResponse, CrawlProgress } from "@/lib/types";
 import { failure, indexSite, webUrl } from "./api-client";
 import { Conversation } from "./conversation";
 import { Icon } from "./icons";
@@ -62,6 +62,13 @@ export default function HomePage() {
   );
 }
 
+function progressText(progress: CrawlProgress | null) {
+  if (!progress) return "Opening the website…";
+  return progress.stage === "reading"
+    ? `Reading page ${progress.page} of up to ${progress.maxPages}…`
+    : `Indexing ${progress.passages} ${progress.passages === 1 ? "passage" : "passages"}…`;
+}
+
 function CrawlForm({ initial = "", onIndexed }: {
   initial?: string;
   onIndexed: (result: CrawlApiResponse) => void;
@@ -69,6 +76,7 @@ function CrawlForm({ initial = "", onIndexed }: {
   const [ready, setReady] = useState(false);
   const [url, setUrl] = useState(initial);
   const [pending, setPending] = useState(false);
+  const [progress, setProgress] = useState<CrawlProgress | null>(null);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
@@ -94,13 +102,14 @@ function CrawlForm({ initial = "", onIndexed }: {
       return;
     }
     setPending(true);
+    setProgress(null);
     setError("");
+    const { signal } = request.current = new AbortController();
     try {
-      request.current = new AbortController();
-      const result = await indexSite(url.trim(), request.current.signal);
-      if (!request.current.signal.aborted) onIndexed(result);
+      const result = await indexSite(url.trim(), signal, setProgress);
+      if (!signal.aborted) onIndexed(result);
     } catch (cause) {
-      if (!request.current?.signal.aborted) setError(failure(cause));
+      if (!signal.aborted) setError(failure(cause));
     } finally {
       setPending(false);
     }
@@ -130,9 +139,13 @@ function CrawlForm({ initial = "", onIndexed }: {
         <span><Icon name="clock" size={16} />Polite crawling</span>
       </div>
       {pending && (
-        <p className="notice" role="status">
-          <Waiting text="Reading pages and indexing passages…" slowText="Still working. Some sites take a minute or more…" />
-        </p>
+        <div className="notice progress">
+          <p role="status"><Waiting text={progressText(progress)} /></p>
+          <button className="quiet" type="button" aria-label="Cancel crawl" onClick={() => {
+            request.current?.abort();
+            input.current?.focus();
+          }}>Cancel</button>
+        </div>
       )}
     </form>
   );

@@ -3,7 +3,7 @@ import { withRetry } from "./retry";
 
 const EMBEDDING_BATCH_SIZE = 64;
 
-export async function embedTexts(texts: string[]): Promise<number[][]> {
+export async function embedTexts(texts: string[], signal?: AbortSignal): Promise<number[][]> {
   if (texts.length === 0) {
     return [];
   }
@@ -17,6 +17,7 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
       // Sleep for 2 seconds between batches to avoid hitting Gemini's free tier rate limit
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
+    signal?.throwIfAborted();
     const batch = texts.slice(i, i + EMBEDDING_BATCH_SIZE);
 
     // Wrap in retry — transient 429/503 errors are retried with exponential backoff
@@ -26,7 +27,7 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
           model,
           input: batch,
           encoding_format: "float"
-        }),
+        }, { signal }),
       {
         maxRetries: 3,
         onRetry: (_error, attempt) => {

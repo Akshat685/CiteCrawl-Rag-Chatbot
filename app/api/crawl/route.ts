@@ -7,7 +7,7 @@ import { embedTexts } from "@/lib/embeddings";
 import { createLogger } from "@/lib/logger";
 import { BlockedAddressError } from "@/lib/public-fetch";
 import { crawlLimiter, dailyCrawlLimiter, getClientIp, shortenIp, type LimitResult } from "@/lib/rate-limit";
-import type { IndexedChunk, SiteIndex } from "@/lib/types";
+import type { CrawlProgress, IndexedChunk, SiteIndex } from "@/lib/types";
 import { vectorStore } from "@/lib/vector-store";
 
 const log = createLogger("api/crawl");
@@ -41,62 +41,37 @@ const CrawlRequestSchema = z.object({
     .default(DEFAULT_CRAWL_CONFIG.maxDepth)
 });
 
-function dailyLimitResponse(result: Extract<LimitResult, { allowed: false }>) {
+type Outcome = { status: number; body: Record<string, unknown>; headers?: Record<string, string> };
+
+function dailyLimitOutcome(result: Extract<LimitResult, { allowed: false }>): Outcome {
   log.error("Daily crawl limit reached");
-  return NextResponse.json(
-    { error: "CiteCrawl has reached its daily limit for crawls. Please try again tomorrow." },
-    { status: 429, headers: { "Retry-After": String(result.retryAfterSeconds) } }
-  );
+  return {
+    status: 429,
+    body: { error: "CiteCrawl has reached its daily limit for crawls. Please try again tomorrow." },
+    headers: { "Retry-After": String(result.retryAfterSeconds) }
+  };
 }
 
-export async function POST(request: NextRequest) {
+async function runCrawl(
+  { url, maxPages, maxDepth }: z.infer<typeof CrawlRequestSchema>,
+  clientIp: string,
+  signal: AbortSignal,
+  onProgress: (progress: CrawlProgress) => void
+): Promise<Outcome> {
   const startTime = Date.now();
 
-  // ── Rate limiting ──────────────────────────────────────────────
-  const clientIp = getClientIp(request);
-  const rateLimitResult = await crawlLimiter.check(clientIp);
-
-  if (!rateLimitResult.allowed) {
-    log.warn({ client: shortenIp(clientIp) }, "Rate limited");
-    return NextResponse.json(
-      {
-        error: `Too many crawl requests. Please wait ${rateLimitResult.retryAfterSeconds} seconds before trying again.`
-      },
-      {
-        status: 429,
-        headers: {
-          "Retry-After": String(rateLimitResult.retryAfterSeconds)
-        }
-      }
-    );
-  }
-
   try {
-    // ── Input validation ───────────────────────────────────────────
-    const rawBody = await request.json();
-    const parseResult = CrawlRequestSchema.safeParse(rawBody);
-
-    if (!parseResult.success) {
-      const firstError = parseResult.error.issues[0];
-      log.warn({ error: firstError?.message }, "Invalid crawl request");
-      return NextResponse.json(
-        { error: firstError?.message ?? "Invalid request." },
-        { status: 400 }
-      );
-    }
-
-    const { url, maxPages, maxDepth } = parseResult.data;
     // A full URL can contain private details, so logs keep only the hostname.
     const site = new URL(url).hostname;
     log.info({ site, maxPages, maxDepth, client: shortenIp(clientIp) }, "Crawl started");
 
     // Do not crawl someone's site when the result could not be indexed.
     const dailyCheck = await dailyCrawlLimiter.check();
-    if (!dailyCheck.allowed) return dailyLimitResponse(dailyCheck);
+    if (!dailyCheck.allowed) return dailyLimitOutcome(dailyCheck);
 
     // ── Crawl ────────────────────────────────────────────────────
     const crawlStart = Date.now();
-    const crawl = await crawlSite(url, { maxPages, maxDepth });
+    const crawl = await crawlSite(url, { maxPages, maxDepth }, { signal, onProgress });
     const crawlDurationMs = Date.now() - crawlStart;
     log.info(
       { site, pagesCrawled: crawl.pages.length, warnings: crawl.warnings.length, errors: crawl.errors.length, crawlDurationMs },
@@ -110,24 +85,25 @@ export async function POST(request: NextRequest) {
     }
     if (chunks.length === 0) {
       log.warn({ site }, "Crawl produced zero chunks");
-      return NextResponse.json(
-        {
+      return {
+        status: 422,
+        body: {
           error: crawl.redirectedTo
             ? `That address redirects to another site, ${crawl.redirectedTo}. Enter that address to crawl it.`
             : "Crawl completed, but no useful text chunks were found.",
           warnings: crawl.warnings,
           errors: crawl.errors
-        },
-        { status: 422 }
-      );
+        }
+      };
     }
 
     // ── Embed & index ────────────────────────────────────────────
     const dailyUse = await dailyCrawlLimiter.consume();
-    if (!dailyUse.allowed) return dailyLimitResponse(dailyUse);
+    if (!dailyUse.allowed) return dailyLimitOutcome(dailyUse);
 
+    onProgress({ stage: "indexing", passages: chunks.length });
     const embedStart = Date.now();
-    const embeddings = await embedTexts(chunks.map((chunk) => chunk.text));
+    const embeddings = await embedTexts(chunks.map((chunk) => chunk.text), signal);
     const embedDurationMs = Date.now() - embedStart;
     log.info({ chunksEmbedded: chunks.length, embedDurationMs }, "Embedding completed");
 
@@ -158,18 +134,26 @@ export async function POST(request: NextRequest) {
     const totalDurationMs = Date.now() - startTime;
     log.info({ siteId, site, pagesCrawled: crawl.pages.length, chunksCreated: chunks.length, totalDurationMs }, "Index saved — crawl pipeline complete");
 
-    return NextResponse.json({
-      siteId,
-      rootUrl: crawl.rootUrl,
-      pagesCrawled: crawl.pages.length,
-      chunksCreated: chunks.length,
-      errors: crawl.errors,
-      warnings: crawl.warnings
-    });
+    return {
+      status: 200,
+      body: {
+        siteId,
+        rootUrl: crawl.rootUrl,
+        pagesCrawled: crawl.pages.length,
+        chunksCreated: chunks.length,
+        errors: crawl.errors,
+        warnings: crawl.warnings
+      }
+    };
   } catch (error) {
+    if (signal.aborted) {
+      log.info({ client: shortenIp(clientIp), durationMs: Date.now() - startTime }, "Crawl cancelled by the visitor");
+      return { status: 499, body: { error: "The crawl was cancelled." } };
+    }
+
     if (error instanceof BlockedAddressError) {
       log.warn({ client: shortenIp(clientIp) }, "Blocked crawl of a non-public address");
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      return { status: 400, body: { error: error.message } };
     }
 
     const raw = error instanceof Error ? error.message : String(error);
@@ -184,6 +168,68 @@ export async function POST(request: NextRequest) {
       message = "Authentication failed. Please check that your API key is correct in .env.local.";
     }
 
-    return NextResponse.json({ error: message }, { status: 500 });
+    return { status: 500, body: { error: message } };
   }
+}
+
+export async function POST(request: NextRequest) {
+  // ── Rate limiting ──────────────────────────────────────────────
+  const clientIp = getClientIp(request);
+  const rateLimitResult = await crawlLimiter.check(clientIp);
+
+  if (!rateLimitResult.allowed) {
+    log.warn({ client: shortenIp(clientIp) }, "Rate limited");
+    return NextResponse.json(
+      {
+        error: `Too many crawl requests. Please wait ${rateLimitResult.retryAfterSeconds} seconds before trying again.`
+      },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(rateLimitResult.retryAfterSeconds)
+        }
+      }
+    );
+  }
+
+  // ── Input validation ───────────────────────────────────────────
+  const rawBody = await request.json().catch(() => undefined);
+  const parseResult = CrawlRequestSchema.safeParse(rawBody);
+
+  if (!parseResult.success) {
+    const message = rawBody && typeof rawBody === "object" ? parseResult.error.issues[0]?.message : undefined;
+    log.warn({ error: message }, "Invalid crawl request");
+    return NextResponse.json({ error: message ?? "Invalid request." }, { status: 400 });
+  }
+
+  // ── Crawl, with live progress for clients that ask for it ──────
+  const left = new AbortController();
+  const signal = AbortSignal.any([request.signal, left.signal]);
+
+  if (!request.headers.get("accept")?.includes("text/event-stream")) {
+    const { status, body, headers } = await runCrawl(parseResult.data, clientIp, signal, () => {});
+    return NextResponse.json(body, { status, headers });
+  }
+
+  const encoder = new TextEncoder();
+  const events = new ReadableStream({
+    async start(controller) {
+      const send = (event: object) => {
+        if (!signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+      };
+      const { status, body } = await runCrawl(parseResult.data, clientIp, signal, (progress) =>
+        send({ type: "progress", ...progress })
+      );
+      // The HTTP status was sent when the stream opened, so the real one travels in the event.
+      send({ type: "result", status, body });
+      if (!left.signal.aborted) controller.close();
+    },
+    cancel() {
+      left.abort();
+    }
+  });
+
+  return new Response(events, {
+    headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" }
+  });
 }

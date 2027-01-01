@@ -9,7 +9,8 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 - Crawls up to **10 pages** by default, with a maximum depth of **2**.
 - Stays on the starting hostname, following a switch between `example.com` and `www.example.com`, and normalizes URLs to avoid duplicate requests.
 - Reads `robots.txt` and applies the site's crawl delay, never using less than the default **700 ms** delay.
-- Fetches HTML only, with a **12-second** page timeout.
+- Fetches HTML only, with a **12-second** limit per page and **60 seconds** for all pages. When time runs out, it indexes the pages already read.
+- Shows which page is being read, and a **Cancel** button that also stops the work on the server.
 - Removes common boilerplate such as navigation, footers, forms, ads, cookie banners, and social-sharing elements.
 - Splits useful page text into overlapping **850-word** chunks with **120 words** of overlap.
 - Embeds chunks with Gemini through its OpenAI-compatible API.
@@ -127,6 +128,8 @@ Successful response:
 }
 ```
 
+Clients that send `Accept: text/event-stream` receive `progress` events and then one `result` event with the same body and its status code.
+
 The index itself remains server-side; the client uses `siteId` for chat requests. Invalid input returns `400`, an empty crawl returns `422`, and rate limiting returns `429`.
 
 ### `POST /api/chat`
@@ -242,7 +245,7 @@ docker compose down
 - **Simple retrieval:** All chunks are scored linearly with cosine similarity; reranking, metadata filters, and hybrid search could improve precision.
 - **Heuristic not-found detection:** When an answer cites no page, phrases such as "could not find" decide whether to list the retrieved pages. This is a safeguard, not a factuality guarantee.
 - **Rate limits:** Without Redis, or while it is unavailable, each server counts separately and counts reset on restart, so also set a budget alert or quota in Google Cloud. Without a proxy in front of the app, a client can fake its IP address and only the daily caps apply.
-- **No sitemap discovery or background jobs:** Large sites would benefit from sitemap support and asynchronous crawl progress.
+- **No sitemap discovery or background jobs:** Large sites would benefit from sitemap support and crawling in the background.
 
 ## License
 

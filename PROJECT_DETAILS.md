@@ -40,7 +40,7 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 - Indexed page and chunk counts, expandable crawl warnings and errors
 - "New crawl" dialog that keeps the current conversation until the new crawl succeeds
 - Offline notice, custom 404 page, error recovery page
-- Cancels a replacement crawl request when the dialog closes (the browser stops waiting; the server code does not stop the crawl)
+- Shows the page being read, with a Cancel button. Cancelling, or closing the replace dialog, also stops the crawl on the server (Vercel needs the setting in `vercel.json` for this)
 - Vercel Analytics, not loaded on localhost
 
 **Developer tools**
@@ -109,7 +109,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 1. The user enters a URL. The browser rejects non-HTTP(S) URLs and URLs with login details.
 2. `/api/crawl` applies the rate limit and validates the body with Zod.
 3. The crawler normalizes the URL and reads `robots.txt` (8 s timeout).
-4. It visits pages breadth-first, waiting between requests (12 s fetch timeout).
+4. It visits pages breadth-first, waiting between requests (12 s per page, 60 s in total).
 5. The extractor reads the HTML once, collecting links and text, skipping boilerplate and preferring the `<main>` element.
 6. Text is split into 850-word chunks with 120 words of overlap. A trailing chunk under 80 words is dropped.
 7. Chunks are embedded in batches of 64, with a 2 s pause between batches.
@@ -184,9 +184,8 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 1. **Limits are weaker without Redis**, because each server counts alone. Without a proxy, a client can fake its IP address, leaving only the daily caps.
 2. **Provider error text can reach the browser** in 500 responses and stream error events. The UI hides it, but it is visible in network traffic.
 3. **No authentication.** Anyone who has an index's random ID can ask about that site.
-4. **Slow pages:** the 12 s timeout stops applying once response headers arrive, so reading the body is not covered.
-5. **No Content-Security-Policy** header.
-6. **Prompt injection:** crawled text goes into the model prompt with no filtering.
+4. **No Content-Security-Policy** header.
+5. **Prompt injection:** crawled text goes into the model prompt with no filtering.
 
 ## 10. Performance and measurable numbers
 
@@ -215,7 +214,7 @@ Blocking time and static asset weight went up; the last row includes fonts that 
 - **Recorded in the docs, not rerun:** 16 viewport sizes × 4 states passed; Chromium and Edge journeys passed; zero axe violations in the states tested; Firefox and WebKit unverified.
 
 ### Fixed limits
-10 pages, depth 2, 700 ms delay, 12 s page timeout, 8 s robots timeout, 850/120/80-word chunking, batch size 64, top 5, 3 app-level retries.
+10 pages, depth 2, 700 ms delay, 12 s page timeout, 60 s crawl limit, 8 s robots timeout, 850/120/80-word chunking, batch size 64, top 5, 3 app-level retries.
 
 **Not found:** crawl time, answer latency, answer accuracy or retrieval quality scores, cost per query, concurrent user capacity, user counts. The app logs durations, but no results are recorded.
 
@@ -269,7 +268,7 @@ Three-stage build on `node:22-alpine`, port 3000, health check, restarts unless 
 |---|---|
 | Security items in section 9 | Block private addresses, check each redirect, cap response size, redact errors |
 | JavaScript-rendered pages are not read | Optional headless-browser crawling |
-| Crawl runs inside one HTTP request with no progress | Background job with progress updates |
+| Crawl runs inside one HTTP request | Background job for larger sites |
 | No sitemap discovery | Read `sitemap.xml` |
 | Every chunk is scored linearly; no reranking | Hybrid search or a reranker |
 | When an answer cites nothing, "not found" is detected by phrase matching | Have the model return a structured answered/not-answered flag |

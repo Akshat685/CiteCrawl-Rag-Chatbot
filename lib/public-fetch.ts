@@ -44,7 +44,12 @@ export function createPublicFetch(isAllowed: (address: string) => boolean = isPu
 
   return async function publicFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const caller = init.signal;
+    const stop = () => controller.abort(caller?.reason);
+    if (caller?.aborted) stop();
+    caller?.addEventListener("abort", stop, { once: true });
+    // Not cleared when the headers arrive, so a body that is sent slowly is stopped too.
+    setTimeout(() => controller.abort(new Error(`took longer than ${timeoutMs / 1000} seconds`)), timeoutMs).unref();
 
     try {
       return await fetch(url, { ...init, dispatcher, signal: controller.signal });
@@ -52,10 +57,25 @@ export function createPublicFetch(isAllowed: (address: string) => boolean = isPu
       // undici reports connection failures as "fetch failed" with the reason in `cause`.
       if (error instanceof Error && error.cause instanceof BlockedAddressError) throw error.cause;
       throw error;
-    } finally {
-      clearTimeout(timeout);
     }
   };
+}
+
+/** Read at most maxBytes (after decompression) so one response cannot fill the server's memory. */
+export async function readText(response: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+  const decoder = new TextDecoder();
+  let text = "";
+  let remaining = maxBytes;
+
+  for await (const chunk of response.body ?? []) {
+    const bytes: Uint8Array = chunk;
+    text += decoder.decode(bytes.subarray(0, remaining), { stream: true });
+    remaining -= bytes.length;
+    // Leaving the loop also cancels the rest of the download.
+    if (remaining < 0) return { text, truncated: true };
+  }
+
+  return { text: text + decoder.decode(), truncated: false };
 }
 
 export const publicFetch = createPublicFetch();

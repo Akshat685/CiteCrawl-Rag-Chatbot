@@ -1,4 +1,4 @@
-import type { ChatApiResponse, CrawlApiResponse, Source } from "@/lib/types";
+import type { ChatApiResponse, CrawlApiResponse, CrawlProgress, Source } from "@/lib/types";
 
 export function webUrl(value: string) {
   try {
@@ -9,25 +9,61 @@ export function webUrl(value: string) {
   }
 }
 
-async function post(path: string, payload: Record<string, string>, signal?: AbortSignal) {
+async function post(path: string, payload: Record<string, string>, signal?: AbortSignal, accept = "*/*") {
   const response = await fetch(path, {
     method: "POST", signal,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Accept: accept },
     body: JSON.stringify(payload)
   });
   if (response.ok) return response;
-  // Provider errors may include configuration details. Only surface validation messages.
-  if ([400, 404, 422, 429].includes(response.status) && response.headers.get("content-type")?.includes("application/json")) {
-    const { error } = await response.json();
-    if (typeof error === "string") throw new Error(error);
-  }
-  if ([401, 403].includes(response.status)) throw new Error("Access denied. Check that the website is public.");
-  throw new Error("The service couldn’t complete your request. Try again in a moment.");
+  const isJson = response.headers.get("content-type")?.includes("application/json");
+  throw new Error(errorMessage(response.status, isJson ? await response.json() : undefined));
 }
 
-export async function indexSite(url: string, signal: AbortSignal): Promise<CrawlApiResponse> {
-  const response = await post("/api/crawl", { url }, signal);
-  const data = await response.json();
+function errorMessage(status: number, body?: { error?: unknown }) {
+  // Provider errors may include configuration details. Only surface validation messages.
+  if ([400, 404, 422, 429].includes(status) && typeof body?.error === "string") return body.error;
+  if ([401, 403].includes(status)) return "Access denied. Check that the website is public.";
+  return "The service couldn’t complete your request. Try again in a moment.";
+}
+
+/** Parse the JSON events of a text/event-stream response. */
+async function* readEvents(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = done ? "" : lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("data:")) yield JSON.parse(line.slice(5));
+      }
+      if (done) return;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function readCrawlResult(response: Response, onProgress: (progress: CrawlProgress) => void) {
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) return response.json();
+  for await (const event of readEvents(response)) {
+    if (event.type === "progress") onProgress(event);
+    else if (event.type === "result" && event.status === 200) return event.body;
+    else if (event.type === "result") throw new Error(errorMessage(event.status, event.body));
+  }
+  throw new Error("The crawl was interrupted. Please try again.");
+}
+
+export async function indexSite(
+  url: string, signal: AbortSignal, onProgress: (progress: CrawlProgress) => void
+): Promise<CrawlApiResponse> {
+  const response = await post("/api/crawl", { url }, signal, "text/event-stream, application/json");
+  const data = await readCrawlResult(response, onProgress);
   if (!webUrl(data?.rootUrl) || typeof data.siteId !== "string" || !data.siteId ||
       !Number.isInteger(data.pagesCrawled) || !Number.isInteger(data.chunksCreated)) {
     throw new Error("Incomplete site index. Please crawl again.");
@@ -61,34 +97,18 @@ export async function readAnswer(response: Response, update: (text: string) => v
     return { answer: result.answer, sources: sources(result.sources) };
   }
 
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error(interrupted);
-  const decoder = new TextDecoder();
   let answer = "";
-  let buffer = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const lines = buffer.split("\n");
-      buffer = done ? "" : lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-        const event = JSON.parse(line.slice(5));
-        if (event.type === "token" && typeof event.content === "string") {
-          answer += event.content;
-          update(answer);
-        } else if (event.type === "done" && answer.trim()) {
-          return { answer, sources: sources(event.sources) };
-        } else {
-          throw new Error(interrupted);
-        }
-      }
-      if (done) throw new Error(interrupted);
+  for await (const event of readEvents(response)) {
+    if (event.type === "token" && typeof event.content === "string") {
+      answer += event.content;
+      update(answer);
+    } else if (event.type === "done" && answer.trim()) {
+      return { answer, sources: sources(event.sources) };
+    } else {
+      throw new Error(interrupted);
     }
-  } finally {
-    reader.releaseLock();
   }
+  throw new Error(interrupted);
 }
 
 export async function ask(siteId: string, question: string, update: (text: string) => void) {

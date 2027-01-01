@@ -73,6 +73,9 @@
   border-left: 3px solid;
   font-size: var(--small);
 }
+.progress { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 4px; text-align: left; }
+.progress p { margin: 0; }
+.progress button { flex: none; white-space: nowrap; }
 .notice[role=alert] { color: var(--error); }
 .replace { width: min(43rem, 94vw); }
 .replace p { margin-top: 14px; }
