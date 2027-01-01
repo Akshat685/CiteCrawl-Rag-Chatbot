@@ -5,6 +5,9 @@ import { BlockedAddressError, publicFetch, readText } from "./public-fetch";
 import { loadRobotsPolicy } from "./robots";
 import type { CrawlConfig, CrawlOutput, CrawlProgress, CrawledPage } from "./types";
 
+// Site owners see this name in their logs. The link tells them how to get in touch.
+const contactUrl = process.env.CRAWLER_CONTACT_URL;
+
 export const DEFAULT_CRAWL_CONFIG: CrawlConfig = {
   maxPages: 10,
   maxDepth: 2,
@@ -12,7 +15,7 @@ export const DEFAULT_CRAWL_CONFIG: CrawlConfig = {
   fetchTimeoutMs: 12_000,
   timeLimitMs: 60_000,
   minPageWords: 80,
-  userAgent: "ChatWithWebsiteRAG/1.0 (+https://local.dev; respectful take-home crawler)"
+  userAgent: contactUrl ? `CiteCrawlBot/1.0 (+${contactUrl})` : "CiteCrawlBot/1.0"
 };
 
 const MAX_PAGE_BYTES = 2_000_000;
@@ -113,7 +116,10 @@ export async function crawlSite(
   let requestedPages = 0;
   let redirectedTo: string | undefined;
 
-  while (queue.length > 0 && requestedPages < config.maxPages) {
+  // Only pages that could be used count towards the limit, so requests need their own.
+  const maxRequests = config.maxPages * 2;
+
+  while (queue.length > 0 && pages.length < config.maxPages && requestedPages < maxRequests) {
     signal?.throwIfAborted();
     const current = queue.shift();
     if (!current || current.depth > config.maxDepth || visited.has(current.url)) {
@@ -143,7 +149,7 @@ export async function crawlSite(
     }
 
     requestedPages += 1;
-    onProgress?.({ stage: "reading", page: requestedPages, maxPages: config.maxPages });
+    onProgress?.({ stage: "reading", page: pages.length + 1, maxPages: config.maxPages });
     if (waitMs > 0) await sleep(waitMs, undefined, { signal });
 
     let response: Response;

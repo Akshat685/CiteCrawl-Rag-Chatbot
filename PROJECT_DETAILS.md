@@ -84,7 +84,7 @@ app/                 UI and API
   api/chat/route.ts  retrieve → generate → stream
   *.css              globals, tokens, shell, motion
 lib/                 crawler, robots, extract, chunk, embeddings,
-                     vector-store, rag, rate-limit, retry, openai,
+                     vector-store, rag, rate-limit, public-error, openai,
                      logger, types
 __tests__/           5 unit test files
 e2e/                 journeys, layout, capture, answer scripts
@@ -164,7 +164,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 **Error handling**
 - Failed page fetches go to `errors`; skipped pages go to `warnings`; the crawl continues
 - Unreadable `robots.txt` produces a warning and the crawl proceeds as allowed
-- API routes map 503, 429, 401 and 403 to readable messages
+- API routes turn AI errors into fixed messages; provider details go only to the logs
 - The browser shows only validation messages for 400, 404, 422 and 429, and generic text for other failures
 - Incomplete or failed streams are rejected, and the question is restored to the input
 - Missing Gemini settings raise an explicit error
@@ -214,7 +214,7 @@ Blocking time and static asset weight went up; the last row includes fonts that 
 - **Recorded in the docs, not rerun:** 16 viewport sizes × 4 states passed; Chromium and Edge journeys passed; zero axe violations in the states tested; Firefox and WebKit unverified.
 
 ### Fixed limits
-10 pages, depth 2, 700 ms delay, 12 s page timeout, 60 s crawl limit, 8 s robots timeout, 850/120/80-word chunking, batch size 64, top 5, 3 app-level retries.
+10 pages, depth 2, 700 ms delay, 12 s page timeout, 60 s crawl limit, 8 s robots timeout, 850/120/80-word chunking, batch size 64, top 5, up to 3 retries, 60 s AI timeout, 8,192-token answer limit.
 
 **Not found:** crawl time, answer latency, answer accuracy or retrieval quality scores, cost per query, concurrent user capacity, user counts. The app logs durations, but no results are recorded.
 
@@ -229,7 +229,8 @@ Blocking time and static asset weight went up; the last row includes fonts that 
 | `GEMINI_API_KEY` | Yes |
 | `GEMINI_API_KEY_MODEL` | Yes |
 | `GEMINI_EMBEDDING_MODEL` | Yes |
-| `OPENAI_BASE_URL` | Optional in code; needed to reach Gemini's endpoint |
+| `OPENAI_BASE_URL` | Optional; defaults to Gemini's endpoint |
+| `CRAWLER_CONTACT_URL` | Optional |
 | `LOG_LEVEL` | No |
 | `DAILY_CRAWL_LIMIT`, `DAILY_CHAT_LIMIT` | No |
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` | On Vercel or several servers |
@@ -272,7 +273,6 @@ Three-stage build on `node:22-alpine`, port 3000, health check, restarts unless 
 | No sitemap discovery | Read `sitemap.xml` |
 | Every chunk is scored linearly; no reranking | Hybrid search or a reranker |
 | When an answer cites nothing, "not found" is detected by phrase matching | Have the model return a structured answered/not-answered flag |
-| Retry matching includes the word "rate", which also matches unrelated messages; the SDK's own 2 retries stack on the app's 3 | Match on HTTP status and set one retry layer |
 | The eval has one example question and checks only the source URL | Larger labeled set with faithfulness and latency measures |
 | No follow-up memory or multi-site management in the UI | Send recent turns; let users switch sites |
 | `README.md` and `PROJECT_EXPLANATION.md` still describe the earlier dark glass design | Update the docs |

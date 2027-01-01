@@ -1,7 +1,6 @@
 import { embedQuery } from "./embeddings";
-import { buildGroundedPrompt, NO_MATCH_ANSWER, selectSources } from "./grounding";
+import { buildGroundedPrompt, MAX_ANSWER_TOKENS, NO_MATCH_ANSWER, selectSources } from "./grounding";
 import { getChatModel, getOpenAIClient } from "./openai";
-import { withRetry } from "./retry";
 import type { ChatApiResponse, SiteIndex } from "./types";
 import { searchIndex } from "./vector-store";
 
@@ -26,21 +25,12 @@ export async function answerQuestion(question: string, siteIndex: SiteIndex): Pr
   const model = getChatModel();
   const { messages, sources } = buildGroundedPrompt(question, matches);
 
-  // Wrap in retry — transient 429/503 errors are retried with exponential backoff
-  const completion = await withRetry(
-    () =>
-      client.chat.completions.create({
-        model,
-        temperature: 0,
-        messages
-      }),
-    {
-      maxRetries: 3,
-      onRetry: (_error, attempt) => {
-        console.warn(`⚠️ Chat completion retry #${attempt}`);
-      }
-    }
-  );
+  const completion = await client.chat.completions.create({
+    model,
+    temperature: 0,
+    max_tokens: MAX_ANSWER_TOKENS,
+    messages
+  });
 
   const answer = completion.choices[0]?.message?.content?.trim() || NO_MATCH_ANSWER;
 

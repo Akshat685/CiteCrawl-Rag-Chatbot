@@ -1,5 +1,8 @@
 import type { RetrievalMatch, Source } from "./types";
 
+// Limits the cost of one answer. Gemini counts its hidden thinking here too, so this is well above a normal answer.
+export const MAX_ANSWER_TOKENS = 8_192;
+
 export const NO_MATCH_ANSWER = "I could not find that information in the crawled website content.";
 
 const EXCERPT_CHARS = 300;

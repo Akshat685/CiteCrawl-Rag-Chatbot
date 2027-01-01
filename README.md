@@ -18,7 +18,7 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 - Prompts Gemini to answer only from the retrieved excerpts.
 - Streams chat tokens over Server-Sent Events (SSE).
 - Lists only the pages the answer cites, and no sources when the information was not found.
-- Retries transient Gemini `429` and `503` failures with exponential backoff.
+- Retries failed Gemini calls (`429`, `5xx` and connection errors) up to 3 times, and limits the length of each answer.
 - Applies rate limits: **5 crawls/minute/IP** and **20 chat requests/minute/IP**, counted separately.
 - Caps the whole app at **200 crawls** and **1,000 questions** per day (UTC) to limit Gemini cost.
 
@@ -78,6 +78,8 @@ TRUSTED_PROXY_COUNT=1
 ```
 
 Set `PRIVACY_CONTACT` to an email address to show it on the `/privacy` page. Use an address you are happy to publish.
+
+Set `CRAWLER_CONTACT_URL` to a public page with your contact details. The crawler then includes it in the name it sends to websites, so their owners can reach you.
 
 Set a daily limit to `0` to pause that feature. `TRUSTED_PROXY_COUNT` is the number of proxies in front of the app that add to `X-Forwarded-For`, for example `2` for a CDN plus a load balancer.
 
@@ -197,7 +199,7 @@ The main implementation is organized as follows:
 | [`lib/grounding.ts`](./lib/grounding.ts) | Shared prompt, source numbering, and choice of sources to show |
 | [`lib/rag.ts`](./lib/rag.ts) | Reusable non-streaming RAG orchestration used by the eval |
 | [`lib/rate-limit.ts`](./lib/rate-limit.ts) | Per-IP sliding-window limits and app-wide daily caps |
-| [`lib/retry.ts`](./lib/retry.ts) | Exponential retry policy for transient AI failures |
+| [`lib/public-error.ts`](./lib/public-error.ts) | Safe error messages for visitors |
 | [`eval/`](./eval/) | Command-line retrieval smoke test |
 | [`__tests__/`](./__tests__/) | Chunking, URL normalization, and vector search tests |
 

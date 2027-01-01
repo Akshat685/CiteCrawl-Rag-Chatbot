@@ -74,7 +74,7 @@ lib/
   vector-store.ts            SiteIndex storage (Redis or memory) and search
   rag.ts                     Reusable non-streaming RAG pipeline for eval
   openai.ts                  Gemini OpenAI-compatible client configuration
-  retry.ts                   Retry/backoff for transient AI errors
+  public-error.ts            Safe error messages for visitors
   rate-limit.ts              Per-IP limits and daily caps (Redis or memory)
   logger.ts                  Pino structured logging
 
@@ -137,7 +137,7 @@ The normalized URL is used for both scope checks and deduplication.
 The user agent is:
 
 ```text
-ChatWithWebsiteRAG/1.0 (+https://local.dev; respectful take-home crawler)
+CiteCrawlBot/1.0 (+CRAWLER_CONTACT_URL, when set)
 ```
 
 ### 4.4 BFS traversal
@@ -263,7 +263,7 @@ The model receives a system instruction to:
 - cite the provided URLs;
 - remain concise.
 
-The completion uses `temperature: 0` and `stream: true`. `withRetry` retries transient `429`, `503`, rate-limit, overload, connection-reset, and socket-hang-up errors with delays of 1, 2, and 4 seconds by default.
+The completion uses `temperature: 0`, `stream: true` and a limit of 8,192 tokens. The OpenAI library retries `408`, `409`, `429`, `5xx` and connection errors up to 3 times with growing pauses. Visitors see fixed messages, and provider details go only to the logs.
 
 ### 5.4 SSE response protocol
 
@@ -312,7 +312,8 @@ Starting a new crawl clears the previous result, site ID, errors, and messages. 
 | `GEMINI_API_KEY` | Yes | Gemini credential used by the OpenAI SDK |
 | `GEMINI_API_KEY_MODEL` | Yes | Chat completion model, for example `gemini-2.5-flash` |
 | `GEMINI_EMBEDDING_MODEL` | Yes | Embedding model, for example `gemini-embedding-001` |
-| `OPENAI_BASE_URL` | No | OpenAI-compatible endpoint; defaults to the SDK endpoint if omitted |
+| `OPENAI_BASE_URL` | No | OpenAI-compatible endpoint; defaults to the Gemini endpoint |
+| `CRAWLER_CONTACT_URL` | No | Contact page included in the crawler's user agent |
 | `LOG_LEVEL` | No | Pino log level; defaults to `info` |
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` | On Vercel or several servers | Upstash Redis connection for shared indexes and limits |
 | `DAILY_CRAWL_LIMIT` | No | Crawls per UTC day for the whole app; defaults to `200`, and `0` pauses crawling |

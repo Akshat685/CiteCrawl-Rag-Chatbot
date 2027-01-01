@@ -169,20 +169,20 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 | REL-1 (FIXED) | P1 | CONFIRMED | A crawl has no total time or size limit and cannot be stopped | `lib/crawler.ts:33-42,101,168` | 4 h |
 | REL-2 (FIXED) | P1 | CONFIRMED (loss on restart, growth) / LIKELY (Vercel) | Indexes live only in memory and never expire | `lib/vector-store.ts:8-24` | 1–2 days |
 | PRIV-1 (FIXED) | P1 | CONFIRMED | No privacy notice, while questions go to Google and analytics run | `app/header.tsx:61`, `app/layout.tsx` | 3 h |
-| SEC-5 | P2 | CONFIRMED | Raw provider errors reach the browser | `api/chat/route.ts:220-224,242-251`, `api/crawl/route.ts:147` | 1 h |
+| SEC-5 (FIXED) | P2 | CONFIRMED | Raw provider errors reach the browser | `api/chat/route.ts:220-224,242-251`, `api/crawl/route.ts:147` | 1 h |
 | SEC-6 (FIXED) | P2 | CONFIRMED | Guessable `siteId`, no ownership check | `api/crawl/route.ts:112` | 15 min |
 | SEC-7 | P2 | CONFIRMED | No Content-Security-Policy; `X-Powered-By` is exposed | `next.config.mjs` | 2 h |
-| SEC-8 | P2 | CONFIRMED | Missing `OPENAI_BASE_URL` sends the Gemini key to OpenAI | `lib/openai.ts:12-16` | 10 min |
-| AI-1 | P2 | CONFIRMED | 12 AI calls for one question during an outage; no answer length limit | `lib/retry.ts:20-35`, `lib/openai.ts:12` | 1 h |
+| SEC-8 (FIXED) | P2 | CONFIRMED | Missing `OPENAI_BASE_URL` sends the Gemini key to OpenAI | `lib/openai.ts:12-16` | 10 min |
+| AI-1 (FIXED) | P2 | CONFIRMED | 12 AI calls for one question during an outage; no answer length limit | `lib/retry.ts:20-35`, `lib/openai.ts:12` | 1 h |
 | AI-2 | P2 | CONFIRMED | The excerpt is the first 300 characters of a chunk, not the supporting text | `api/chat/route.ts:108-110` | 3 h |
 | AI-3 | P2 | CONFIRMED | Evaluation has one question and uses a different prompt from production | `eval/`, `lib/rag.ts:62-70` | 1 day |
 | BUG-5 | P2 | CONFIRMED | Languages without spaces are skipped as "low-text" | `lib/crawler.ts:25-27,171` | 3 h |
-| BUG-6 | P2 | CONFIRMED | Malformed input returns 500 instead of 400 | both routes | 30 min |
+| BUG-6 (FIXED) | P2 | CONFIRMED | Malformed input returns 500 instead of 400 | both routes | 30 min |
 | BUG-7 (FIXED) | P2 | CONFIRMED | One broken page discards the whole crawl | `lib/crawler.ts:168-169` | 30 min |
 | UX-1 | P2 | CONFIRMED | No progress, cancel or stop button; chat lost on reload | `app/page.tsx`, `app/conversation.tsx` | 1 day |
 | TEST-1 | P2 | CONFIRMED | Riskiest code has no tests | `__tests__/` | 1–2 days |
 | OPS-1 | P2 | CONFIRMED | No monitoring, alerts, real health check or dependency check in CI | `.github/workflows/pipeline.yml`, `docker-compose.yml` | 1 day |
-| CRAWL-1 | P2 | CONFIRMED | Placeholder bot identity; failed pages use up the page limit | `lib/crawler.ts:11,122` | 1 h |
+| CRAWL-1 (FIXED) | P2 | CONFIRMED | Placeholder bot identity; failed pages use up the page limit | `lib/crawler.ts:11,122` | 1 h |
 | DOC-1 | P2 | CONFIRMED | No `.env.example`, no licence, outdated docs | root | 2 h |
 | UX-2 | P3 | CONFIRMED | Small visual issues | see section 4 | 3 h |
 | CODE-1 | P3 | CONFIRMED | Duplicate and unused code, misleading comments | see below | 3 h |
@@ -431,20 +431,20 @@ while (indexes.size >= 100) indexes.delete(indexes.keys().next().value!);
 
 ## P2: quality
 
-- **SEC-5:** an upstream error containing `internal-proj-42 quota detail` was returned to the browser word for word. The UI hides it, but the network response does not. *Fix:* log the detail and return a fixed message.
+- **SEC-5 (FIXED):** an upstream error containing `internal-proj-42 quota detail` was returned to the browser word for word. The UI hides it, but the network response does not. *Fix:* log the detail and return a fixed message.
 - **SEC-6:** `siteId` is a hostname plus a timestamp, and anyone with it can query that index. *Fix:* use `crypto.randomUUID()`.
 - **SEC-7:** *Fix:* add a Content-Security-Policy and HSTS, and set `poweredByHeader: false`.
-- **SEC-8:** with `OPENAI_BASE_URL` unset, the SDK uses OpenAI's address, so your Gemini key goes to the wrong company. *Fix:* default to the Gemini URL.
-- **AI-1:** one question during a simulated outage made **12** model calls over 12.2 s (SDK retries times app retries). No `max_tokens` is sent, and the SDK default timeout is 10 minutes. The retry check also matches any message containing "rate". *Fix:* set `maxRetries: 0` and `timeout: 30_000` on the client, set `max_tokens`, and check `error.status`.
+- **SEC-8 (FIXED):** with `OPENAI_BASE_URL` unset, the SDK uses OpenAI's address, so your Gemini key goes to the wrong company. *Fix:* default to the Gemini URL.
+- **AI-1 (FIXED):** one question during a simulated outage made **12** model calls over 12.2 s (SDK retries times app retries). No `max_tokens` is sent, and the SDK default timeout is 10 minutes. The retry check also matches any message containing "rate". *Fix:* set `maxRetries: 0` and `timeout: 30_000` on the client, set `max_tokens`, and check `error.status`.
 - **AI-2:** the screenshots show an excerpt that does not contain the cited fact. *Fix:* show the sentences most similar to the question, or smaller chunks.
 - **AI-3:** *Fix:* make the chat route and eval share one prompt, then add 20–30 questions with expected facts, including some that have no answer.
 - **BUG-5:** 3,750 Chinese characters count as 1 word, below the 80-word minimum. *Fix:* count with `Intl.Segmenter`.
-- **BUG-6:** broken JSON, an empty body and `ftp://` URLs all returned 500. *Fix:* catch JSON errors and restrict the Zod URL to HTTP(S).
+- **BUG-6 (FIXED):** broken JSON, an empty body and `ftp://` URLs all returned 500. *Fix:* catch JSON errors and restrict the Zod URL to HTTP(S).
 - **BUG-7:** `response.text()` and `extractPage()` are outside the `try`. HTML nested 4,000 levels deep made the extractor throw "Maximum call stack size exceeded", which would discard every page already read. *Fix:* put both inside the per-page `try`.
 - **UX-1:** no cancel button while crawling and no stop button while answering (checked in the browser); reload returns to the home screen. *Fix:* stream crawl progress, add both buttons, and keep `siteId` and the chat in `sessionStorage`.
 - **TEST-1:** untested: `crawlSite`, `robots.ts`, `extract.ts`, `rate-limit.ts`, `retry.ts`, and both API routes. SEC-3, BUG-1 and BUG-2 would have been caught by small tests. One existing test cannot fail in a useful way: "drops tiny trailing chunks" only checks for at least one chunk (`chunk.test.ts:42-49`).
 - **OPS-1:** the health check only loads the home page. *Fix:* add `/api/health`, error tracking, an alert on failed AI calls, and browser tests plus `npm audit --omit=dev --audit-level=high` in CI. Pin GitHub Actions to commit hashes.
-- **CRAWL-1:** the crawler introduces itself as `+https://local.dev; respectful take-home crawler`, so site owners cannot contact you. Failed and non-HTML pages count towards the 10-page limit. A `robots.txt` server error is treated as "allowed". *Fix:* use a real contact page, count only indexed pages with a separate request cap, and stop on `robots.txt` 5xx errors.
+- **CRAWL-1 (FIXED):** the crawler introduces itself as `+https://local.dev; respectful take-home crawler`, so site owners cannot contact you. Failed and non-HTML pages count towards the 10-page limit. A `robots.txt` server error is treated as "allowed". *Fix:* use a real contact page, count only indexed pages with a separate request cap, and stop on `robots.txt` 5xx errors.
 - **DOC-1:** *Fix:* add `.env.example` and a licence, and update the two outdated documents.
 
 ## P3: polish

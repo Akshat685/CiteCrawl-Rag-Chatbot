@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { embedQuery } from "@/lib/embeddings";
-import { buildGroundedPrompt, NO_MATCH_ANSWER, selectSources } from "@/lib/grounding";
+import { buildGroundedPrompt, MAX_ANSWER_TOKENS, NO_MATCH_ANSWER, selectSources } from "@/lib/grounding";
 import { createLogger } from "@/lib/logger";
 import { getChatModel, getOpenAIClient } from "@/lib/openai";
+import { publicErrorMessage } from "@/lib/public-error";
 import { chatLimiter, dailyChatLimiter, getClientIp, shortenIp, type LimitResult } from "@/lib/rate-limit";
-import { withRetry } from "@/lib/retry";
 import type { SiteIndex } from "@/lib/types";
 import { searchIndex, vectorStore } from "@/lib/vector-store";
 
@@ -60,16 +60,13 @@ export async function POST(request: NextRequest) {
 
   try {
     // ── Input validation ───────────────────────────────────────────
-    const rawBody = await request.json();
+    const rawBody = await request.json().catch(() => undefined);
     const parseResult = ChatRequestSchema.safeParse(rawBody);
 
     if (!parseResult.success) {
-      const firstError = parseResult.error.issues[0];
-      log.warn({ error: firstError?.message }, "Invalid chat request");
-      return NextResponse.json(
-        { error: firstError?.message ?? "Invalid request." },
-        { status: 400 }
-      );
+      const message = rawBody && typeof rawBody === "object" ? parseResult.error.issues[0]?.message : undefined;
+      log.warn({ error: message }, "Invalid chat request");
+      return NextResponse.json({ error: message ?? "Invalid request." }, { status: 400 });
     }
 
     const { question, siteId } = parseResult.data;
@@ -122,21 +119,13 @@ export async function POST(request: NextRequest) {
     const client = getOpenAIClient();
     const model = getChatModel();
 
-    const stream = await withRetry(
-      () =>
-        client.chat.completions.create({
-          model,
-          temperature: 0,
-          stream: true,
-          messages
-        }),
-      {
-        maxRetries: 3,
-        onRetry: (_error, attempt) => {
-          log.warn({ attempt }, "Chat completion retry");
-        }
-      }
-    );
+    const stream = await client.chat.completions.create({
+      model,
+      temperature: 0,
+      max_tokens: MAX_ANSWER_TOKENS,
+      stream: true,
+      messages
+    });
 
     // ── Stream via SSE ────────────────────────────────────────────
     const encoder = new TextEncoder();
@@ -144,16 +133,18 @@ export async function POST(request: NextRequest) {
     const readable = new ReadableStream({
       async start(controller) {
         let fullAnswer = "";
+        const addText = (content: string) => {
+          fullAnswer += content;
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "token", content })}\n\n`));
+        };
 
         try {
           for await (const chunk of stream) {
-            const delta = chunk.choices[0]?.delta?.content;
-            if (delta) {
-              fullAnswer += delta;
-              // Send token as an SSE data event
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta })}\n\n`)
-              );
+            const choice = chunk.choices[0];
+            if (choice?.delta?.content) addText(choice.delta.content);
+            if (choice?.finish_reason === "length") {
+              log.warn({ siteId }, "Answer reached the length limit");
+              addText("\n\nThis answer was cut short because it became too long. Try a more specific question.");
             }
           }
 
@@ -178,7 +169,7 @@ export async function POST(request: NextRequest) {
           const msg = streamError instanceof Error ? streamError.message : String(streamError);
           log.error({ error: msg }, "Stream error");
           controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ type: "error", error: msg })}\n\n`)
+            encoder.encode(`data: ${JSON.stringify({ type: "error", error: publicErrorMessage(streamError) })}\n\n`)
           );
         } finally {
           controller.close();
@@ -196,16 +187,6 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error);
     log.error({ error: raw, durationMs: Date.now() - startTime }, "Chat pipeline failed");
-
-    let message = raw;
-    if (raw.includes("503")) {
-      message = "The AI service is temporarily unavailable (503). Please wait a moment and try again.";
-    } else if (raw.includes("429")) {
-      message = "Too many requests — the AI service is rate-limiting us (429). Please wait a few seconds and try again.";
-    } else if (raw.includes("401") || raw.includes("403")) {
-      message = "Authentication failed. Please check that your API key is correct in .env.local.";
-    }
-
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: publicErrorMessage(error) }, { status: 500 });
   }
 }

@@ -5,8 +5,10 @@ import { chunkPages } from "@/lib/chunk";
 import { crawlSite, DEFAULT_CRAWL_CONFIG } from "@/lib/crawler";
 import { embedTexts } from "@/lib/embeddings";
 import { createLogger } from "@/lib/logger";
+import { publicErrorMessage } from "@/lib/public-error";
 import { BlockedAddressError } from "@/lib/public-fetch";
 import { crawlLimiter, dailyCrawlLimiter, getClientIp, shortenIp, type LimitResult } from "@/lib/rate-limit";
+import { RobotsUnavailableError } from "@/lib/robots";
 import type { CrawlProgress, IndexedChunk, SiteIndex } from "@/lib/types";
 import { vectorStore } from "@/lib/vector-store";
 
@@ -24,7 +26,8 @@ const CrawlRequestSchema = z.object({
     .string({ error: "URL is required." })
     .trim()
     .min(1, "URL is required.")
-    .url("Please enter a valid URL."),
+    .url("Please enter a valid URL.")
+    .refine((url) => /^https?:/i.test(url), "Please enter a URL that starts with http:// or https://."),
   maxPages: z
     .number()
     .int()
@@ -156,19 +159,14 @@ async function runCrawl(
       return { status: 400, body: { error: error.message } };
     }
 
-    const raw = error instanceof Error ? error.message : String(error);
-    log.error({ error: raw, durationMs: Date.now() - startTime }, "Crawl pipeline failed");
-
-    let message = raw;
-    if (raw.includes("503")) {
-      message = "The AI service is temporarily unavailable (503). Please wait a moment and try again.";
-    } else if (raw.includes("429")) {
-      message = "Too many requests — the AI service is rate-limiting us (429). Please wait a few seconds and try again.";
-    } else if (raw.includes("401") || raw.includes("403")) {
-      message = "Authentication failed. Please check that your API key is correct in .env.local.";
+    if (error instanceof RobotsUnavailableError) {
+      log.warn({ status: error.status }, "Site could not serve its robots.txt");
+      return { status: 422, body: { error: error.message } };
     }
 
-    return { status: 500, body: { error: message } };
+    const raw = error instanceof Error ? error.message : String(error);
+    log.error({ error: raw, durationMs: Date.now() - startTime }, "Crawl pipeline failed");
+    return { status: 500, body: { error: publicErrorMessage(error) } };
   }
 }
 
