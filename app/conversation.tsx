@@ -94,6 +94,9 @@ export function Conversation({ index, onReplace }: {
           Ask <Icon name={pending ? "loading" : "arrow"} />
         </button>
       </form>
+      <p className="privacy-note">
+        Questions are sent to Google Gemini. Don’t enter personal information. <a href="/privacy" target="_blank" rel="noopener">Privacy</a>
+      </p>
       <span className="sr-only" role="status">{pending ? "Finding an answer…" : turns.at(-1)?.error}</span>
     </>
   );

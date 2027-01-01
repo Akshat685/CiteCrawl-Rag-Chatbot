@@ -48,6 +48,7 @@ export default function HomePage() {
             <h1>Chat with any <em>website.</em></h1>
             <p>Paste a URL, ask a question, and get answers with citations<br className="wide" /> straight from the source.</p>
             <CrawlForm onIndexed={setIndex} />
+            <p className="privacy-note"><a href="/privacy">Privacy</a></p>
           </section>
           <div className="landscape" aria-hidden="true">
             <img alt="" width="2172" height="724" src="/valley-1500.webp"

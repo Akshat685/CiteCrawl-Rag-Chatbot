@@ -17,6 +17,7 @@ vi.mock("../lib/openai", () => ({
   })
 }));
 
+const siteId = "00000000-0000-4000-8000-000000000001";
 const chunk = (page: string, chunkIndex = 0): IndexedChunk => ({
   id: page + chunkIndex, url: `https://example.org/${page}`, title: page, text: `Text of ${page}`, chunkIndex, embedding: [1, 0]
 });
@@ -56,11 +57,11 @@ it("numbers passages from the same page once in the prompt", () => {
 
 describe("POST /api/chat", () => {
   beforeEach(() => vectorStore.save({
-    siteId: "test", rootUrl: "https://example.org/", hostname: "example.org", indexedAt: "", chunks: [chunk("a"), chunk("b")]
+    siteId, rootUrl: "https://example.org/", hostname: "example.org", indexedAt: "", chunks: [chunk("a"), chunk("b")]
   }));
   const ask = async (answer: string) => {
     model.answer = answer;
-    const body = JSON.stringify({ question: "Is SSO free?", siteId: "test" });
+    const body = JSON.stringify({ question: "Is SSO free?", siteId });
     return readAnswer(await POST(new NextRequest("http://localhost/api/chat", { method: "POST", body })), () => {});
   };
 

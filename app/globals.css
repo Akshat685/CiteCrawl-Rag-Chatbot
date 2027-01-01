@@ -92,7 +92,7 @@ summary { line-height: 1.5; padding: 12px 0; }
 .thread {
   position: relative;
   margin-block: 16px;
-  height: clamp(280px, 100dvh - 425px, 48rem);
+  height: clamp(280px, 100dvh - 460px, 48rem);
   overflow-y: auto;
   border-block: 1px solid var(--line);
   scrollbar-width: thin;
@@ -102,6 +102,16 @@ summary { line-height: 1.5; padding: 12px 0; }
 .empty svg { color: var(--accent); }
 .empty p, .sources h3 { color: var(--muted); }
 .composer input { padding-left: 12px; }
+.intro > .privacy-note, .privacy-note { margin: 14px 0 0; font-size: .8125rem; line-height: 1.5; color: var(--muted); }
+/* The negative margin keeps links tall enough to tap without spreading the lines apart. */
+.privacy-note a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: 44px; margin-block: -12px; color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.document { max-width: 42rem; }
+.document h2 { margin-top: 32px; font: 500 1.5rem/1.2 var(--serif); }
+.document p, .document ul { margin-top: 12px; }
+.document ul { list-style: disc; padding-left: 1.4rem; }
+.document li + li { margin-top: 8px; }
+.document a:not(.primary) { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.document .primary { width: fit-content; margin-top: 32px; }
 article { padding: 24px 12px 24px 0; }
 article + article { border-top: 1px solid var(--line); }
 article h2 { font-weight: 600; font-size: 1.2rem; margin-top: 4px; }

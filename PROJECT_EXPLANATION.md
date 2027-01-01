@@ -10,7 +10,7 @@ CiteCrawl converts a bounded portion of a website into a searchable knowledge ba
 2. The server crawls same-host HTML pages.
 3. Readable content is extracted and divided into overlapping chunks.
 4. Gemini converts each chunk into an embedding vector.
-5. The vectors and metadata are stored in an in-memory `SiteIndex`.
+5. The vectors and metadata are stored in a `SiteIndex`, in Redis or in memory.
 6. A user question is embedded with the same model.
 7. The five most similar chunks are passed to Gemini as the only answer context.
 8. The model streams the answer and the UI shows the retrieved source pages.
@@ -50,7 +50,7 @@ Browser: app/page.tsx
                └── SSE token/done/error events
 ```
 
-The browser never posts the full embedded index to `/api/chat`. The crawl route stores the index in the server process and returns only an identifier. This keeps chat requests smaller and prevents the client from being the source of truth for indexed content.
+The browser never posts the full embedded index to `/api/chat`. The crawl route stores the index on the server side and returns only an identifier. This keeps chat requests smaller and prevents the client from being the source of truth for indexed content.
 
 ## 3. Repository map
 
@@ -70,11 +70,12 @@ lib/
   extract.ts                 HTML cleanup and readable text extraction
   chunk.ts                   Overlapping word-based chunking
   embeddings.ts              Batched embedding calls
-  vector-store.ts            In-memory SiteIndex storage and search
+  redis.ts                   Small client for the Upstash REST API
+  vector-store.ts            SiteIndex storage (Redis or memory) and search
   rag.ts                     Reusable non-streaming RAG pipeline for eval
   openai.ts                  Gemini OpenAI-compatible client configuration
   retry.ts                   Retry/backoff for transient AI errors
-  rate-limit.ts              In-memory per-IP limits and daily caps
+  rate-limit.ts              Per-IP limits and daily caps (Redis or memory)
   logger.ts                  Pino structured logging
 
 eval/
@@ -107,7 +108,7 @@ vitest.config.ts             Vitest configuration
 }
 ```
 
-Zod returns a `400` response for malformed input. Before parsing, the route checks the process-local crawl limiter: five requests per IP in a 60-second sliding window. A rejected request returns `429` and a `Retry-After` header.
+Zod returns a `400` response for malformed input. Before parsing, the route checks the crawl limiter: five requests per IP per minute. With Redis this is a fixed window shared by all servers; otherwise it is a sliding window on one server. A rejected request returns `429` and a `Retry-After` header.
 
 ### 4.2 URL normalization
 
@@ -209,7 +210,7 @@ type SiteIndex = {
 };
 ```
 
-[`lib/vector-store.ts`](./lib/vector-store.ts) stores indexes in a `Map` attached to `globalThis`. The `globalThis` attachment helps preserve state across Next.js development hot reloads, but it is not durable storage. The store also tracks the latest site ID and supports explicit lookup or clearing.
+[`lib/vector-store.ts`](./lib/vector-store.ts) keeps indexes for 24 hours. When `KV_REST_API_URL` and `KV_REST_API_TOKEN` are set, each index is compressed, its vectors are reduced to one byte per number, and it is saved in Upstash Redis in parts of up to 500,000 characters. Each server also caches its 50 most recently used indexes. Without Redis, only that memory copy exists. IDs are random UUIDs, because anyone with an ID can ask about that site.
 
 The successful crawl response intentionally contains counts and identifiers, not the complete index:
 
@@ -230,7 +231,7 @@ The successful crawl response intentionally contains counts and identifiers, not
 
 [`app/api/chat/route.ts`](./app/api/chat/route.ts) accepts a non-empty question up to 2,000 characters and a required `siteId`. The chat limiter allows 20 requests per IP per 60 seconds, counted separately from crawls. An app-wide daily cap is counted just before the first AI call.
 
-The route loads the index from `vectorStore`. If the process restarted or the ID is unknown, it returns `404` with a message asking the user to crawl again.
+The route loads the index from `vectorStore`. If the index has expired or the ID is unknown, it returns `404` with a message asking the user to crawl again.
 
 ### 5.2 Similarity search
 
@@ -313,15 +314,17 @@ Starting a new crawl clears the previous result, site ID, errors, and messages. 
 | `GEMINI_EMBEDDING_MODEL` | Yes | Embedding model, for example `gemini-embedding-001` |
 | `OPENAI_BASE_URL` | No | OpenAI-compatible endpoint; defaults to the SDK endpoint if omitted |
 | `LOG_LEVEL` | No | Pino log level; defaults to `info` |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | On Vercel or several servers | Upstash Redis connection for shared indexes and limits |
 | `DAILY_CRAWL_LIMIT` | No | Crawls per UTC day for the whole app; defaults to `200`, and `0` pauses crawling |
 | `DAILY_CHAT_LIMIT` | No | Questions per UTC day for the whole app; defaults to `1000`, and `0` pauses chat |
+| `PRIVACY_CONTACT` | No | Email address shown on the public `/privacy` page |
 | `TRUSTED_PROXY_COUNT` | No | Proxies in front of the app that add to `X-Forwarded-For`; defaults to `1` |
 
 `lib/openai.ts` fails explicitly when the three Gemini variables are missing. The application does not include a committed `.env.local.example`; create `.env.local` locally and never commit credentials.
 
 ### Logging
 
-[`lib/logger.ts`](./lib/logger.ts) uses Pino with a `citecrawl-rag` service field and module-scoped child loggers. Development logs are human-readable; production logs are JSON. Crawl and chat routes record validation, rate limiting, durations, retries, retrieval scores, and failures without logging API keys.
+[`lib/logger.ts`](./lib/logger.ts) uses Pino with a `citecrawl-rag` service field and module-scoped child loggers. Development logs are human-readable; production logs are JSON. Crawl and chat routes record validation, rate limiting, durations, retries, retrieval scores, and failures without logging API keys. Logs contain the crawled hostname, question length, and a shortened IP address, not full URLs, questions, or IPs.
 
 ### Security and abuse controls
 
@@ -333,7 +336,7 @@ Starting a new crawl clears the previous result, site ID, errors, and messages. 
 - DNS prefetch control;
 - a permissions policy disabling camera, microphone, and geolocation.
 
-Zod validation, same-host crawling, redirect scope checks, robots handling, timeouts, retries, and process-local rate limits reduce common operational risks. For a public multi-instance deployment, replace the in-memory rate limiter and vector store with shared services.
+Zod validation, same-host crawling, redirect scope checks, robots handling, timeouts, retries, and rate limits reduce common operational risks. For a deployment with several instances, connect Redis so they share indexes and limits.
 
 ## 8. Testing and evaluation
 
@@ -372,12 +375,12 @@ Documentation is excluded from the production image by `.dockerignore`, and eval
 
 ## 10. Current limitations and sensible next steps
 
-1. **Durable/shared indexes:** move `SiteIndex` data to persistent shared storage.
+1. **Larger sites:** move from scanning every chunk to a vector database if the 200-chunk limit is raised.
 2. **Browser rendering:** add an opt-in Playwright worker for JavaScript-heavy pages.
 3. **Sitemaps and background jobs:** discover larger sites efficiently and avoid holding a request open for a full crawl.
 4. **Better retrieval:** add hybrid search, metadata filtering, or a reranker.
 5. **Evaluation quality:** track retrieval recall, answer faithfulness, latency, and rate-limit behavior with a larger labeled dataset.
-6. **Distributed limits:** replace the local sliding-window map with Redis or Upstash.
+6. **Data deletion:** let users delete an index before its 24 hours end.
 7. **User/site management:** add authentication and explicit multi-site lifecycle management.
 
 The current implementation is deliberately small and understandable: it provides a complete crawl → index → retrieve → stream workflow without requiring a database or worker system.

@@ -167,10 +167,10 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 | BUG-3 (FIXED) | P1 | CONFIRMED | Sites that redirect to another hostname fail, such as `example.com` to `www.example.com` | `lib/crawler.ts:155` | 2 h |
 | BUG-4 (FIXED) | P1 | CONFIRMED | Correct answers lose all their sources | `app/api/chat/route.ts:196-209` | 2–3 h |
 | REL-1 | P1 | CONFIRMED | A crawl has no total time or size limit and cannot be stopped | `lib/crawler.ts:33-42,101,168` | 4 h |
-| REL-2 | P1 | CONFIRMED (loss on restart, growth) / LIKELY (Vercel) | Indexes live only in memory and never expire | `lib/vector-store.ts:8-24` | 1–2 days |
-| PRIV-1 | P1 | CONFIRMED | No privacy notice, while questions go to Google and analytics run | `app/header.tsx:61`, `app/layout.tsx` | 3 h |
+| REL-2 (FIXED) | P1 | CONFIRMED (loss on restart, growth) / LIKELY (Vercel) | Indexes live only in memory and never expire | `lib/vector-store.ts:8-24` | 1–2 days |
+| PRIV-1 (FIXED) | P1 | CONFIRMED | No privacy notice, while questions go to Google and analytics run | `app/header.tsx:61`, `app/layout.tsx` | 3 h |
 | SEC-5 | P2 | CONFIRMED | Raw provider errors reach the browser | `api/chat/route.ts:220-224,242-251`, `api/crawl/route.ts:147` | 1 h |
-| SEC-6 | P2 | CONFIRMED | Guessable `siteId`, no ownership check | `api/crawl/route.ts:112` | 15 min |
+| SEC-6 (FIXED) | P2 | CONFIRMED | Guessable `siteId`, no ownership check | `api/crawl/route.ts:112` | 15 min |
 | SEC-7 | P2 | CONFIRMED | No Content-Security-Policy; `X-Powered-By` is exposed | `next.config.mjs` | 2 h |
 | SEC-8 | P2 | CONFIRMED | Missing `OPENAI_BASE_URL` sends the Gemini key to OpenAI | `lib/openai.ts:12-16` | 10 min |
 | AI-1 | P2 | CONFIRMED | 12 AI calls for one question during an outage; no answer length limit | `lib/retry.ts:20-35`, `lib/openai.ts:12` | 1 h |
@@ -400,6 +400,8 @@ Return the pages already read when the deadline passes.
 
 ### REL-2. Indexes disappear and memory keeps growing
 
+> **Status: FIXED in code, not committed; needs a Redis database connected on Vercel.** Indexes are saved in Upstash Redis for 24 hours, and rate limits and daily caps are shared there too. Without Redis, at most 50 indexes stay in memory for 24 hours. Site IDs are now random (SEC-6). Redis was chosen over pgvector because a crawl has at most 200 chunks. The text below describes the code before the fix.
+
 **Proof.** Indexes sit in a `Map` in server memory (`vector-store.ts:8-15`). The only method that removes them, `clear()`, is never called.
 
 **Real life.** Every deploy or restart breaks all open chats with "Site index not found". Memory grows until the process restarts. The repo has a Vercel project link; on serverless hosting, a crawl and its chat can reach different copies of the app (LIKELY; not tested).
@@ -414,6 +416,8 @@ while (indexes.size >= 100) indexes.delete(indexes.keys().next().value!);
 **Test.** Save 101 indexes and expect 100. After the move to a database: crawl, restart, ask.
 
 ### PRIV-1. No privacy information
+
+> **Status: FIXED, not committed.** There is a `/privacy` page and a notice under the question box. Logs keep the hostname and a shortened IP instead of the full URL and IP. Still for the owner: set `PRIVACY_CONTACT`, choose a log retention period, and have the text reviewed. The text below describes the code before the fix.
 
 **Proof.** No privacy page or notice exists in `app/`. Questions and page text go to Gemini (`api/chat/route.ts:145-165`), Vercel Analytics loads for every non-local visitor (`header.tsx:16,61`), and IP addresses and crawled URLs are logged (`api/crawl/route.ts:76`).
 

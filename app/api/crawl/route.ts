@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { chunkPages } from "@/lib/chunk";
@@ -5,7 +6,7 @@ import { crawlSite, DEFAULT_CRAWL_CONFIG } from "@/lib/crawler";
 import { embedTexts } from "@/lib/embeddings";
 import { createLogger } from "@/lib/logger";
 import { BlockedAddressError } from "@/lib/public-fetch";
-import { crawlLimiter, dailyCrawlLimiter, getClientIp, type LimitResult } from "@/lib/rate-limit";
+import { crawlLimiter, dailyCrawlLimiter, getClientIp, shortenIp, type LimitResult } from "@/lib/rate-limit";
 import type { IndexedChunk, SiteIndex } from "@/lib/types";
 import { vectorStore } from "@/lib/vector-store";
 
@@ -53,10 +54,10 @@ export async function POST(request: NextRequest) {
 
   // ── Rate limiting ──────────────────────────────────────────────
   const clientIp = getClientIp(request);
-  const rateLimitResult = crawlLimiter.check(clientIp);
+  const rateLimitResult = await crawlLimiter.check(clientIp);
 
   if (!rateLimitResult.allowed) {
-    log.warn({ clientIp }, "Rate limited");
+    log.warn({ client: shortenIp(clientIp) }, "Rate limited");
     return NextResponse.json(
       {
         error: `Too many crawl requests. Please wait ${rateLimitResult.retryAfterSeconds} seconds before trying again.`
@@ -85,10 +86,12 @@ export async function POST(request: NextRequest) {
     }
 
     const { url, maxPages, maxDepth } = parseResult.data;
-    log.info({ url, maxPages, maxDepth, clientIp }, "Crawl started");
+    // A full URL can contain private details, so logs keep only the hostname.
+    const site = new URL(url).hostname;
+    log.info({ site, maxPages, maxDepth, client: shortenIp(clientIp) }, "Crawl started");
 
     // Do not crawl someone's site when the result could not be indexed.
-    const dailyCheck = dailyCrawlLimiter.check();
+    const dailyCheck = await dailyCrawlLimiter.check();
     if (!dailyCheck.allowed) return dailyLimitResponse(dailyCheck);
 
     // ── Crawl ────────────────────────────────────────────────────
@@ -96,7 +99,7 @@ export async function POST(request: NextRequest) {
     const crawl = await crawlSite(url, { maxPages, maxDepth });
     const crawlDurationMs = Date.now() - crawlStart;
     log.info(
-      { url, pagesCrawled: crawl.pages.length, warnings: crawl.warnings.length, errors: crawl.errors.length, crawlDurationMs },
+      { site, pagesCrawled: crawl.pages.length, warnings: crawl.warnings.length, errors: crawl.errors.length, crawlDurationMs },
       "Crawl completed"
     );
 
@@ -106,7 +109,7 @@ export async function POST(request: NextRequest) {
       crawl.warnings.push(`This site has a lot of text. Only the first ${MAX_CHUNKS} of ${allChunks.length} passages were indexed.`);
     }
     if (chunks.length === 0) {
-      log.warn({ url }, "Crawl produced zero chunks");
+      log.warn({ site }, "Crawl produced zero chunks");
       return NextResponse.json(
         {
           error: crawl.redirectedTo
@@ -120,7 +123,7 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Embed & index ────────────────────────────────────────────
-    const dailyUse = dailyCrawlLimiter.consume();
+    const dailyUse = await dailyCrawlLimiter.consume();
     if (!dailyUse.allowed) return dailyLimitResponse(dailyUse);
 
     const embedStart = Date.now();
@@ -134,7 +137,8 @@ export async function POST(request: NextRequest) {
     }));
 
     const root = new URL(crawl.rootUrl);
-    const siteId = `${root.hostname}-${Date.now()}`;
+    // Anyone with this ID can ask about the site, so it must be impossible to guess.
+    const siteId = randomUUID();
     const siteIndex: SiteIndex = {
       siteId,
       rootUrl: crawl.rootUrl,
@@ -143,10 +147,16 @@ export async function POST(request: NextRequest) {
       chunks: indexedChunks
     };
 
-    vectorStore.save(siteIndex);
+    try {
+      await vectorStore.save(siteIndex);
+    } catch (error) {
+      // The embeddings are already paid for, and this server can still answer.
+      log.error({ error: error instanceof Error ? error.message : String(error) }, "Could not save the index");
+      crawl.warnings.push("This site could not be saved. If questions stop working, crawl it again.");
+    }
 
     const totalDurationMs = Date.now() - startTime;
-    log.info({ siteId, pagesCrawled: crawl.pages.length, chunksCreated: chunks.length, totalDurationMs }, "Index saved — crawl pipeline complete");
+    log.info({ siteId, site, pagesCrawled: crawl.pages.length, chunksCreated: chunks.length, totalDurationMs }, "Index saved — crawl pipeline complete");
 
     return NextResponse.json({
       siteId,
@@ -158,7 +168,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     if (error instanceof BlockedAddressError) {
-      log.warn({ clientIp }, "Blocked crawl of a non-public address");
+      log.warn({ client: shortenIp(clientIp) }, "Blocked crawl of a non-public address");
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 

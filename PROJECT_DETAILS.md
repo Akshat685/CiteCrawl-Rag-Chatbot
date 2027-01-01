@@ -36,6 +36,7 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 **Interface**
 - Light and dark themes, saved in `localStorage`
 - "How it works" dialog
+- Privacy page, and a notice under the question box
 - Indexed page and chunk counts, expandable crawl warnings and errors
 - "New crawl" dialog that keeps the current conversation until the new crawl succeeds
 - Offline notice, custom 404 page, error recovery page
@@ -45,7 +46,7 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 **Developer tools**
 - Unit tests, browser journey, layout and screenshot scripts, a command-line smoke evaluation, Docker image, CI pipeline
 
-**Not present:** user accounts, saved chat history, database, file upload, follow-up memory (each question is sent to the model on its own).
+**Not present:** user accounts, saved chat history, file upload, follow-up memory (each question is sent to the model on its own).
 
 ## 4. Tech stack
 
@@ -56,6 +57,7 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 | TypeScript (strict) | ^5.7.2 | Type safety across client, server and shared types |
 | OpenAI SDK | ^7.83.0 | Client pointed at Gemini's OpenAI-compatible endpoint, for embeddings and chat |
 | Gemini API | models set by env vars | Embeddings and answer generation (docs example: `gemini-2.5-flash`, `gemini-embedding-001`) |
+| Upstash Redis (REST API) | external service | Shares indexes and usage limits between servers |
 | htmlparser2 | ^12.0.0 | Streaming server-side HTML parsing and text extraction |
 | robots-parser | ^3.0.1 | Interpreting `robots.txt` |
 | Zod | ^4.6.7 | Validating API request bodies |
@@ -96,7 +98,7 @@ Dockerfile, docker-compose.yml, next.config.mjs
 It is a single Next.js application with no separate backend service.
 
 ```text
-Browser ──POST /api/crawl──► robots → crawl → extract → chunk → embed ──► in-memory index
+Browser ──POST /api/crawl──► robots → crawl → extract → chunk → embed ──► index (Redis or memory)
         ◄──── siteId + counts ─────────────────────────────────────────────┘
 Browser ──POST /api/chat───► look up siteId → embed question → top 5 → Gemini
         ◄──── token stream + sources (SSE)
@@ -111,7 +113,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 5. The extractor reads the HTML once, collecting links and text, skipping boilerplate and preferring the `<main>` element.
 6. Text is split into 850-word chunks with 120 words of overlap. A trailing chunk under 80 words is dropped.
 7. Chunks are embedded in batches of 64, with a 2 s pause between batches.
-8. The index is saved in a `Map` on `globalThis` under the ID `hostname-timestamp`.
+8. The index is saved for 24 hours under a random ID, in Redis when it is configured and otherwise in memory.
 9. The browser receives the ID, page and chunk counts, warnings and errors.
 10. The user asks a question (up to 2,000 characters).
 11. `/api/chat` embeds it and scores every chunk by cosine similarity.
@@ -133,10 +135,10 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 
 **External API:** Gemini, through the OpenAI-compatible endpoint.
 
-**Database:** Not found. There is no database or external vector store.
+**Database:** Upstash Redis, optional. It stores indexes for 24 hours and the shared usage counts. There is no vector database; every chunk of a site is scored directly.
 
 **Storage**
-- Server memory: site indexes (text, embeddings, metadata) and rate-limit timestamps. Lost on restart.
+- Server memory: the 50 most recently used indexes, and usage counts when Redis is not configured. Lost on restart.
 - Browser: theme choice in `localStorage`. The conversation lives in React state and is lost on reload.
 
 ## 8. Technical challenges and solutions
@@ -154,7 +156,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 | Raw Markdown and repeated URLs in answers | Syntax-tree transform in `answer.tsx` that turns references into links |
 | Unsafe links in answers | Only returned source URLs become links; images become alt text |
 | Citation numbers shifting when a source is filtered | Each source keeps its original number; unit-tested |
-| State lost on development hot reload | Store attached to `globalThis` |
+| State lost on restarts and between serverless instances | Compressed indexes and usage counts in Redis, with a memory cache |
 | Long answers scrolling the reader away | Thread follows the latest answer only while the reader is at the bottom |
 
 ## 9. Error handling and security
@@ -179,9 +181,9 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 - Docker runs as a non-root user
 
 **Weaknesses still in the code**
-1. **Limits are kept in memory.** They reset on restart, and without a proxy a client can fake its IP address, leaving only the daily caps.
+1. **Limits are weaker without Redis**, because each server counts alone. Without a proxy, a client can fake its IP address, leaving only the daily caps.
 2. **Provider error text can reach the browser** in 500 responses and stream error events. The UI hides it, but it is visible in network traffic.
-3. **No authentication or index ownership.** `siteId` is a hostname plus timestamp.
+3. **No authentication.** Anyone who has an index's random ID can ask about that site.
 4. **Slow pages:** the 12 s timeout stops applying once response headers arrive, so reading the body is not covered.
 5. **No Content-Security-Policy** header.
 6. **Prompt injection:** crawled text goes into the model prompt with no filtering.
@@ -231,7 +233,9 @@ Blocking time and static asset weight went up; the last row includes fonts that 
 | `OPENAI_BASE_URL` | Optional in code; needed to reach Gemini's endpoint |
 | `LOG_LEVEL` | No |
 | `DAILY_CRAWL_LIMIT`, `DAILY_CHAT_LIMIT` | No |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | On Vercel or several servers |
 | `TRUSTED_PROXY_COUNT` | No |
+| `PRIVACY_CONTACT` | No |
 
 **Local**
 ```bash
@@ -263,8 +267,6 @@ Three-stage build on `node:22-alpine`, port 3000, health check, restarts unless 
 
 | Limit | Possible improvement |
 |---|---|
-| Indexes live in process memory, never expire and can be lost between serverless instances | Shared store such as pgvector or Qdrant, with expiry |
-| Rate limits and daily caps are per process and reset on restart | Redis-based limiter |
 | Security items in section 9 | Block private addresses, check each redirect, cap response size, redact errors |
 | JavaScript-rendered pages are not read | Optional headless-browser crawling |
 | Crawl runs inside one HTTP request with no progress | Background job with progress updates |

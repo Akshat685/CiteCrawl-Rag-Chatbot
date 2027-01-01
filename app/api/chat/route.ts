@@ -4,8 +4,9 @@ import { embedQuery } from "@/lib/embeddings";
 import { buildGroundedPrompt, NO_MATCH_ANSWER, selectSources } from "@/lib/grounding";
 import { createLogger } from "@/lib/logger";
 import { getChatModel, getOpenAIClient } from "@/lib/openai";
-import { chatLimiter, dailyChatLimiter, getClientIp, type LimitResult } from "@/lib/rate-limit";
+import { chatLimiter, dailyChatLimiter, getClientIp, shortenIp, type LimitResult } from "@/lib/rate-limit";
 import { withRetry } from "@/lib/retry";
+import type { SiteIndex } from "@/lib/types";
 import { searchIndex, vectorStore } from "@/lib/vector-store";
 
 const log = createLogger("api/chat");
@@ -40,10 +41,10 @@ export async function POST(request: NextRequest) {
 
   // ── Rate limiting ──────────────────────────────────────────────
   const clientIp = getClientIp(request);
-  const rateLimitResult = chatLimiter.check(clientIp);
+  const rateLimitResult = await chatLimiter.check(clientIp);
 
   if (!rateLimitResult.allowed) {
-    log.warn({ clientIp }, "Rate limited");
+    log.warn({ client: shortenIp(clientIp) }, "Rate limited");
     return NextResponse.json(
       {
         error: `Too many requests. Please wait ${rateLimitResult.retryAfterSeconds} seconds before asking again.`
@@ -75,7 +76,13 @@ export async function POST(request: NextRequest) {
     log.info({ siteId, questionLength: question.length }, "Chat request received");
 
     // ── Look up the index on the server ────────────────────────────
-    const siteIndex = vectorStore.get(siteId);
+    let siteIndex: SiteIndex | undefined;
+    try {
+      siteIndex = await vectorStore.get(siteId);
+    } catch (error) {
+      log.error({ siteId, error: error instanceof Error ? error.message : String(error) }, "Could not load the index");
+      return NextResponse.json({ error: "The saved website could not be loaded. Please try again in a moment." }, { status: 503 });
+    }
     if (!siteIndex) {
       log.warn({ siteId }, "Site index not found");
       return NextResponse.json(
@@ -85,7 +92,7 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Retrieve relevant chunks ──────────────────────────────────
-    const dailyUse = dailyChatLimiter.consume();
+    const dailyUse = await dailyChatLimiter.consume();
     if (!dailyUse.allowed) return dailyLimitResponse(dailyUse);
 
     const retrievalStart = Date.now();

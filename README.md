@@ -18,7 +18,7 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 - Streams chat tokens over Server-Sent Events (SSE).
 - Lists only the pages the answer cites, and no sources when the information was not found.
 - Retries transient Gemini `429` and `503` failures with exponential backoff.
-- Applies in-memory rate limits: **5 crawls/minute/IP** and **20 chat requests/minute/IP**, counted separately.
+- Applies rate limits: **5 crawls/minute/IP** and **20 chat requests/minute/IP**, counted separately.
 - Caps the whole app at **200 crawls** and **1,000 questions** per day (UTC) to limit Gemini cost.
 
 ## Tech stack
@@ -29,7 +29,8 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 - **htmlparser2** for streaming server-side HTML parsing
 - **robots-parser** for `robots.txt`
 - **OpenAI SDK** configured for Google's Gemini OpenAI-compatible endpoint
-- **In-memory vector store** using cosine similarity
+- **Upstash Redis** (optional) to share indexes and limits between servers, with an in-memory fallback
+- **Cosine similarity** search over each site's chunks
 - **Vitest** for unit tests
 - **Docker** multi-stage production image with Next.js standalone output
 
@@ -58,6 +59,15 @@ OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 
 Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Keep `.env.local` private; environment files are ignored by Git and Docker build context.
 
+Optional shared storage with [Upstash Redis](https://upstash.com/docs/redis/overall/getstarted):
+
+```env
+KV_REST_API_URL=
+KV_REST_API_TOKEN=
+```
+
+Without these, indexes and limits stay in the memory of one server. Set them when the app runs on Vercel or on more than one server. On Vercel, connect an Upstash Redis database from the project's Storage tab, which adds both variables, and then redeploy. Indexes are kept for 24 hours either way.
+
 Optional limits, shown with their defaults:
 
 ```env
@@ -65,6 +75,8 @@ DAILY_CRAWL_LIMIT=200
 DAILY_CHAT_LIMIT=1000
 TRUSTED_PROXY_COUNT=1
 ```
+
+Set `PRIVACY_CONTACT` to an email address to show it on the `/privacy` page. Use an address you are happy to publish.
 
 Set a daily limit to `0` to pause that feature. `TRUSTED_PROXY_COUNT` is the number of proxies in front of the app that add to `X-Forwarded-For`, for example `2` for a CDN plus a load balancer.
 
@@ -106,7 +118,7 @@ Successful response:
 
 ```json
 {
-  "siteId": "example.com-1730000000000",
+  "siteId": "55b182fe-0551-4963-88ee-f0f3d1780447",
   "rootUrl": "https://example.com/",
   "pagesCrawled": 4,
   "chunksCreated": 8,
@@ -124,7 +136,7 @@ Request:
 ```json
 {
   "question": "What are the pricing plans?",
-  "siteId": "example.com-1730000000000"
+  "siteId": "55b182fe-0551-4963-88ee-f0f3d1780447"
 }
 ```
 
@@ -136,7 +148,7 @@ data: {"type":"token","content":"The ..."}
 data: {"type":"done","sources":[{"url":"https://example.com/pricing","title":"Pricing","excerpt":"..."}]}
 ```
 
-Stream errors use `{ "type": "error", "error": "..." }`. Questions are limited to 2,000 characters. If the in-memory index is unavailable, the route returns `404` and the site must be crawled again.
+Stream errors use `{ "type": "error", "error": "..." }`. Questions are limited to 2,000 characters. If the index has expired, the route returns `404` and the site must be crawled again. If Redis cannot be reached, it returns `503`.
 
 ## Architecture
 
@@ -151,7 +163,7 @@ URL
  ├─ streaming HTML extraction and boilerplate removal
  ├─ word-based chunking
  ├─ Gemini embeddings
- └─ globalThis-backed in-memory SiteIndex
+ └─ SiteIndex saved for 24 hours (Redis or memory)
                  │
                  ▼
              siteId
@@ -169,6 +181,7 @@ The main implementation is organized as follows:
 | Path | Responsibility |
 | --- | --- |
 | [`app/page.tsx`](./app/page.tsx) | Crawl form, streaming chat UI, status cards, source excerpts |
+| [`app/privacy/page.tsx`](./app/privacy/page.tsx) | Privacy notice; update it when stored, logged, or shared data changes |
 | [`app/api/crawl/route.ts`](./app/api/crawl/route.ts) | Validates crawl input and runs crawl → chunk → embed → store |
 | [`app/api/chat/route.ts`](./app/api/chat/route.ts) | Validates chat input, retrieves the server-side index, and streams SSE |
 | [`lib/crawler.ts`](./lib/crawler.ts) | URL normalization, BFS traversal, fetching, scope and crawl limits |
@@ -176,7 +189,8 @@ The main implementation is organized as follows:
 | [`lib/extract.ts`](./lib/extract.ts) | HTML text and link extraction |
 | [`lib/chunk.ts`](./lib/chunk.ts) | Overlapping word-based chunks |
 | [`lib/embeddings.ts`](./lib/embeddings.ts) | Batched Gemini embeddings with retries |
-| [`lib/vector-store.ts`](./lib/vector-store.ts) | In-memory indexes and cosine-similarity search |
+| [`lib/vector-store.ts`](./lib/vector-store.ts) | Saves indexes in Redis or memory, and cosine-similarity search |
+| [`lib/redis.ts`](./lib/redis.ts) | Small client for the Upstash REST API |
 | [`lib/grounding.ts`](./lib/grounding.ts) | Shared prompt, source numbering, and choice of sources to show |
 | [`lib/rag.ts`](./lib/rag.ts) | Reusable non-streaming RAG orchestration used by the eval |
 | [`lib/rate-limit.ts`](./lib/rate-limit.ts) | Per-IP sliding-window limits and app-wide daily caps |
@@ -222,12 +236,12 @@ docker compose down
 
 ## Limitations and future improvements
 
-- **In-memory indexes:** Restarting the process, redeploying, or moving between isolated server instances loses indexes. A production multi-instance deployment needs persistent storage such as pgvector, Qdrant, or another shared vector database.
+- **Without Redis, indexes are in memory:** Restarting the process, redeploying, or moving between server instances loses them. Connect Redis for any deployment with more than one instance.
 - **JavaScript-rendered pages:** The crawler uses `fetch`, not a browser. Content rendered only after client-side JavaScript runs will not be indexed.
 - **Single active site in the UI:** The interface is intentionally centered on one crawl at a time, although the server store can hold multiple indexes during the process lifetime.
 - **Simple retrieval:** All chunks are scored linearly with cosine similarity; reranking, metadata filters, and hybrid search could improve precision.
 - **Heuristic not-found detection:** When an answer cites no page, phrases such as "could not find" decide whether to list the retrieved pages. This is a safeguard, not a factuality guarantee.
-- **In-memory rate limiting:** Limits are process-local and reset on restart, so also set a budget alert or quota in Google Cloud. Without a proxy in front of the app, a client can fake its IP address and only the daily caps apply. Shared deployments should use a distributed limiter such as Redis/Upstash.
+- **Rate limits:** Without Redis, or while it is unavailable, each server counts separately and counts reset on restart, so also set a budget alert or quota in Google Cloud. Without a proxy in front of the app, a client can fake its IP address and only the daily caps apply.
 - **No sitemap discovery or background jobs:** Large sites would benefit from sitemap support and asynchronous crawl progress.
 
 ## License
