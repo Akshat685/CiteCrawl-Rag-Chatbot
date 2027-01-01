@@ -16,9 +16,10 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 - Retrieves the top **5** chunks using cosine similarity.
 - Prompts Gemini to answer only from the retrieved excerpts.
 - Streams chat tokens over Server-Sent Events (SSE).
-- Suppresses source links when the answer indicates that the information was not found.
+- Lists only the pages the answer cites, and no sources when the information was not found.
 - Retries transient Gemini `429` and `503` failures with exponential backoff.
-- Applies in-memory rate limits: **5 crawls/minute/IP** and **20 chat requests/minute/IP**.
+- Applies in-memory rate limits: **5 crawls/minute/IP** and **20 chat requests/minute/IP**, counted separately.
+- Caps the whole app at **200 crawls** and **1,000 questions** per day (UTC) to limit Gemini cost.
 
 ## Tech stack
 
@@ -34,7 +35,7 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 
 ## Requirements
 
-- Node.js 22 or newer is recommended (the Docker image uses `node:22-alpine`)
+- Node.js 22 or newer is required (the Docker image uses `node:22-alpine`)
 - npm
 - A Gemini API key with access to the configured chat and embedding models
 
@@ -56,6 +57,16 @@ OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 ```
 
 Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Keep `.env.local` private; environment files are ignored by Git and Docker build context.
+
+Optional limits, shown with their defaults:
+
+```env
+DAILY_CRAWL_LIMIT=200
+DAILY_CHAT_LIMIT=1000
+TRUSTED_PROXY_COUNT=1
+```
+
+Set a daily limit to `0` to pause that feature. `TRUSTED_PROXY_COUNT` is the number of proxies in front of the app that add to `X-Forwarded-For`, for example `2` for a CDN plus a load balancer.
 
 Start the development server:
 
@@ -166,8 +177,9 @@ The main implementation is organized as follows:
 | [`lib/chunk.ts`](./lib/chunk.ts) | Overlapping word-based chunks |
 | [`lib/embeddings.ts`](./lib/embeddings.ts) | Batched Gemini embeddings with retries |
 | [`lib/vector-store.ts`](./lib/vector-store.ts) | In-memory indexes and cosine-similarity search |
+| [`lib/grounding.ts`](./lib/grounding.ts) | Shared prompt, source numbering, and choice of sources to show |
 | [`lib/rag.ts`](./lib/rag.ts) | Reusable non-streaming RAG orchestration used by the eval |
-| [`lib/rate-limit.ts`](./lib/rate-limit.ts) | Per-IP sliding-window API limits |
+| [`lib/rate-limit.ts`](./lib/rate-limit.ts) | Per-IP sliding-window limits and app-wide daily caps |
 | [`lib/retry.ts`](./lib/retry.ts) | Exponential retry policy for transient AI failures |
 | [`eval/`](./eval/) | Command-line retrieval smoke test |
 | [`__tests__/`](./__tests__/) | Chunking, URL normalization, and vector search tests |
@@ -214,8 +226,8 @@ docker compose down
 - **JavaScript-rendered pages:** The crawler uses `fetch`, not a browser. Content rendered only after client-side JavaScript runs will not be indexed.
 - **Single active site in the UI:** The interface is intentionally centered on one crawl at a time, although the server store can hold multiple indexes during the process lifetime.
 - **Simple retrieval:** All chunks are scored linearly with cosine similarity; reranking, metadata filters, and hybrid search could improve precision.
-- **Heuristic not-found detection:** Source suppression is based on phrases in the generated answer, so it is a useful safeguard rather than a formal factuality guarantee.
-- **In-memory rate limiting:** Limits are process-local. Shared deployments should use a distributed limiter such as Redis/Upstash.
+- **Heuristic not-found detection:** When an answer cites no page, phrases such as "could not find" decide whether to list the retrieved pages. This is a safeguard, not a factuality guarantee.
+- **In-memory rate limiting:** Limits are process-local and reset on restart, so also set a budget alert or quota in Google Cloud. Without a proxy in front of the app, a client can fake its IP address and only the daily caps apply. Shared deployments should use a distributed limiter such as Redis/Upstash.
 - **No sitemap discovery or background jobs:** Large sites would benefit from sitemap support and asynchronous crawl progress.
 
 ## License

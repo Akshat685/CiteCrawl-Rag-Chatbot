@@ -30,7 +30,7 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 - Token-by-token streaming over Server-Sent Events
 - Inline `[Source N]` citations turned into links to the matching page
 - Source list with expandable 300-character excerpts
-- Sources hidden when the answer contains a "not found" phrase
+- Only cited pages are listed as sources, and none when the information was not found
 - Markdown answer formatting and a "Copy answer" button
 
 **Interface**
@@ -51,14 +51,14 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 
 | Tool | Version in `package.json` | What it is used for |
 |---|---|---|
-| Next.js (App Router) | ^16.3.6 | UI and both API routes in one project; standalone output for Docker |
+| Next.js (App Router) | ^16.5.3 | UI and both API routes in one project; standalone output for Docker |
 | React / React DOM | 18.3.1 | Client interface |
 | TypeScript (strict) | ^5.7.2 | Type safety across client, server and shared types |
-| OpenAI SDK | ^4.77.0 | Client pointed at Gemini's OpenAI-compatible endpoint, for embeddings and chat |
+| OpenAI SDK | ^7.83.0 | Client pointed at Gemini's OpenAI-compatible endpoint, for embeddings and chat |
 | Gemini API | models set by env vars | Embeddings and answer generation (docs example: `gemini-2.5-flash`, `gemini-embedding-001`) |
 | htmlparser2 | ^12.0.0 | Streaming server-side HTML parsing and text extraction |
 | robots-parser | ^3.0.1 | Interpreting `robots.txt` |
-| Zod | ^3.25.76 | Validating API request bodies |
+| Zod | ^4.6.7 | Validating API request bodies |
 | Pino | ^10.3.1 | Structured logging |
 | react-markdown | 10.1.0 | Safe Markdown rendering; lazy-loaded when an answer appears |
 | Tailwind CSS, PostCSS, Autoprefixer | ^3.4.17 and related | CSS build, alongside custom CSS files with design tokens |
@@ -68,8 +68,6 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 | tsx | ^4.19.2 | Runs the TypeScript evaluation script |
 | Playwright, axe-core | 1.66.1, 4.14.1 | Browser tests, screenshots, accessibility checks |
 | Docker, GitHub Actions | n/a | Packaging and CI |
-
-`@google/genai` is listed as a dependency but no source file imports it.
 
 ## 5. Folder structure and architecture
 
@@ -172,23 +170,21 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 
 **Security measures present**
 - Zod validation and a question length limit
-- Per-IP limits: 5 crawls and 20 chats per 60 s, with `Retry-After`
+- Separate per-IP limits: 5 crawls and 20 chats per 60 s, with `Retry-After`
+- App-wide daily caps: 200 crawls and 1,000 questions by default
 - Headers: `X-Frame-Options: DENY`, `nosniff`, referrer policy, permissions policy
 - HTTP(S) only; credentialed links rejected in the browser; `noopener noreferrer`
 - No raw HTML rendering of answers
 - Environment files excluded from Git and the Docker build context
 - Docker runs as a non-root user
 
-**Weaknesses found in the code**
-1. **Server-side request forgery risk:** no block on localhost, private or internal addresses, so the server can be asked to fetch them.
-2. **Redirects are checked too late:** `fetch` follows a redirect before the hostname is checked, and `robots.txt` is not rechecked for the target.
-3. **Crawl and chat limits share one counter** (bug). Both limiters in `lib/rate-limit.ts` use the same map keyed by IP. Reproduced: after 5 chat checks, a crawl check from the same IP was rejected.
-4. **Rate limit can be bypassed** by changing `x-forwarded-for` if no trusted proxy overwrites it.
-5. **Provider error text can reach the browser** in 500 responses and stream error events. The UI hides it, but it is visible in network traffic.
-6. **No authentication or index ownership.** `siteId` is a hostname plus timestamp.
-7. **No size limit** on downloaded pages, and the 12 s timeout stops applying once response headers arrive, so reading the body is not covered.
-8. **No Content-Security-Policy** header.
-9. **Prompt injection:** crawled text goes into the model prompt with no filtering.
+**Weaknesses still in the code**
+1. **Limits are kept in memory.** They reset on restart, and without a proxy a client can fake its IP address, leaving only the daily caps.
+2. **Provider error text can reach the browser** in 500 responses and stream error events. The UI hides it, but it is visible in network traffic.
+3. **No authentication or index ownership.** `siteId` is a hostname plus timestamp.
+4. **Slow pages:** the 12 s timeout stops applying once response headers arrive, so reading the body is not covered.
+5. **No Content-Security-Policy** header.
+6. **Prompt injection:** crawled text goes into the model prompt with no filtering.
 
 ## 10. Performance and measurable numbers
 
@@ -223,7 +219,7 @@ Blocking time and static asset weight went up; the last row includes fonts that 
 
 ## 11. Deployment and setup
 
-**Requirements:** Node.js 22 or newer recommended, npm, a Gemini API key.
+**Requirements:** Node.js 22 or newer, npm, a Gemini API key.
 
 **Environment variables** (names only, set in `.env.local`):
 
@@ -234,6 +230,8 @@ Blocking time and static asset weight went up; the last row includes fonts that 
 | `GEMINI_EMBEDDING_MODEL` | Yes |
 | `OPENAI_BASE_URL` | Optional in code; needed to reach Gemini's endpoint |
 | `LOG_LEVEL` | No |
+| `DAILY_CRAWL_LIMIT`, `DAILY_CHAT_LIMIT` | No |
+| `TRUSTED_PROXY_COUNT` | No |
 
 **Local**
 ```bash
@@ -266,16 +264,14 @@ Three-stage build on `node:22-alpine`, port 3000, health check, restarts unless 
 | Limit | Possible improvement |
 |---|---|
 | Indexes live in process memory, never expire and can be lost between serverless instances | Shared store such as pgvector or Qdrant, with expiry |
-| Rate limits are per process and share a counter | Separate keys per route; Redis-based limiter |
+| Rate limits and daily caps are per process and reset on restart | Redis-based limiter |
 | Security items in section 9 | Block private addresses, check each redirect, cap response size, redact errors |
 | JavaScript-rendered pages are not read | Optional headless-browser crawling |
 | Crawl runs inside one HTTP request with no progress | Background job with progress updates |
 | No sitemap discovery | Read `sitemap.xml` |
 | Every chunk is scored linearly; no reranking | Hybrid search or a reranker |
-| "Not found" detection is phrase matching; an answer such as "that feature is not available on the free plan" would lose its sources | Have the model return a structured answered/not-answered flag |
+| When an answer cites nothing, "not found" is detected by phrase matching | Have the model return a structured answered/not-answered flag |
 | Retry matching includes the word "rate", which also matches unrelated messages; the SDK's own 2 retries stack on the app's 3 | Match on HTTP status and set one retry layer |
-| `lib/rag.ts` (used by the eval) has a different prompt from the chat route | Share one pipeline so the eval tests what users get |
 | The eval has one example question and checks only the source URL | Larger labeled set with faithfulness and latency measures |
 | No follow-up memory or multi-site management in the UI | Send recent turns; let users switch sites |
 | `README.md` and `PROJECT_EXPLANATION.md` still describe the earlier dark glass design | Update the docs |
-| Unused `@google/genai` dependency | Remove it |

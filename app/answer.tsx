@@ -10,6 +10,9 @@ function citation(number: number, source: Source): PhrasingContent {
   };
 }
 
+// "[Source 1, Source 2]" or "[Sources 1 and 2]", which models write despite the prompt.
+const groupedCitations = /\[sources?\s+\d+(?:(?:\s*[,;&]\s*|\s+and\s+|,\s*and\s+)(?:sources?\s+)?\d+)+\]/gi;
+
 // Transform prose only. Code blocks, link destinations and literal HTML stay inert.
 function citePages(sources: Source[]) {
   const pages = new Map(sources.map((source, i) => [source.number ?? i + 1, source]));
@@ -33,17 +36,19 @@ function citePages(sources: Source[]) {
           result.push(number && source ? citation(number, source) : part);
         }
       } else if (part.type === "text") {
+        const text = part.value.replace(groupedCitations, group =>
+          (group.match(/\d+/g) ?? []).map(number => "[Source " + number + "]").join(" "));
         let start = 0;
         const references = /\[Source\s+(\d+)\]|https?:\/\/[^\s<>()\[\]]+[^\s<>()\[\].,;:!?]/gi;
-        for (const match of part.value.matchAll(references)) {
+        for (const match of text.matchAll(references)) {
           const number = match[1] ? Number(match[1]) : numbers.get(match[0]);
           const source = number && pages.get(number);
           if (!number || !source) continue;
-          if (match.index > start) result.push({ type: "text", value: part.value.slice(start, match.index) });
+          if (match.index > start) result.push({ type: "text", value: text.slice(start, match.index) });
           result.push(citation(number, source));
           start = match.index + match[0].length;
         }
-        if (start < part.value.length) result.push({ type: "text", value: part.value.slice(start) });
+        if (start < text.length) result.push({ type: "text", value: text.slice(start) });
       } else {
         result.push(part);
       }

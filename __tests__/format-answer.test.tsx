@@ -30,3 +30,12 @@ it("does not execute markup, load images or turn invented links into trusted sou
   expect(html).not.toMatch(/<(a |img|b>)/);
   expect(html).toContain("<code>[Source 1]</code>");
 });
+
+it("links every page in a grouped citation", () => {
+  const pages = [page, { title: "Plans", url: "https://example.org/plans" }];
+  for (const text of ["Yes [Source 1, Source 2].", "Yes [Sources 1 and 2]."]) {
+    const html = renderToStaticMarkup(<Answer text={text} sources={pages} />);
+    expect(html).toContain(">Source 1</a>");
+    expect(html).toContain(">Source 2</a>");
+  }
+});

@@ -44,7 +44,7 @@ function sources(value: unknown): Source[] {
   return value.flatMap((item, index) => {
     if (typeof item?.url !== "string" || !webUrl(item.url)) return [];
     return [{
-      number: index + 1,
+      number: Number.isInteger(item.number) && item.number > 0 ? item.number : index + 1,
       url: item.url,
       title: typeof item.title === "string" ? item.title : "",
       excerpt: typeof item.excerpt === "string" ? item.excerpt : undefined

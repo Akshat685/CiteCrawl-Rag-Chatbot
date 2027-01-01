@@ -23,7 +23,7 @@ This is Retrieval-Augmented Generation (RAG):
 | Augmentation | Format each match with URL, title, chunk number, similarity, and excerpt |
 | Generation | Ask Gemini to answer only from those website excerpts at temperature `0` |
 
-The system does not claim that prompt instructions eliminate hallucinations. Instead, it narrows the context, uses deterministic generation, cites the retrieved pages, and hides citations when the answer looks like a not-found response.
+The system does not claim that prompt instructions eliminate hallucinations. Instead, it narrows the context, uses deterministic generation, cites the retrieved pages, and lists only the pages that the answer cites.
 
 ## 2. System architecture
 
@@ -74,7 +74,7 @@ lib/
   rag.ts                     Reusable non-streaming RAG pipeline for eval
   openai.ts                  Gemini OpenAI-compatible client configuration
   retry.ts                   Retry/backoff for transient AI errors
-  rate-limit.ts              In-memory per-IP sliding-window limits
+  rate-limit.ts              In-memory per-IP limits and daily caps
   logger.ts                  Pino structured logging
 
 eval/
@@ -228,7 +228,7 @@ The successful crawl response intentionally contains counts and identifiers, not
 
 ### 5.1 Request validation and lookup
 
-[`app/api/chat/route.ts`](./app/api/chat/route.ts) accepts a non-empty question up to 2,000 characters and a required `siteId`. The chat limiter allows 20 requests per IP per 60 seconds.
+[`app/api/chat/route.ts`](./app/api/chat/route.ts) accepts a non-empty question up to 2,000 characters and a required `siteId`. The chat limiter allows 20 requests per IP per 60 seconds, counted separately from crawls. An app-wide daily cap is counted just before the first AI call.
 
 The route loads the index from `vectorStore`. If the process restarted or the ID is unknown, it returns `404` with a message asking the user to crawl again.
 
@@ -276,7 +276,7 @@ data: {"type":"done","sources":[...]}
 
 If streaming fails after the response starts, it emits a typed error event and closes the stream. The client incrementally appends token content to the last assistant message and attaches sources when the `done` event arrives.
 
-The answer is scanned for phrases such as `"not found"`, `"cannot find"`, `"no information"`, and `"not provided"`. When a phrase is detected, the final `sources` array is empty to avoid presenting citations alongside an explicit non-answer.
+[`lib/grounding.ts`](./lib/grounding.ts) builds the prompt and chooses the final `sources` for both the chat route and the evaluation script. Pages cited in the answer are listed with their original numbers. If the answer cites nothing, phrases such as `"not found"` or `"no information"` produce an empty list; otherwise all retrieved pages are listed so the reader can still check.
 
 ## 6. Frontend behavior
 
@@ -313,6 +313,9 @@ Starting a new crawl clears the previous result, site ID, errors, and messages. 
 | `GEMINI_EMBEDDING_MODEL` | Yes | Embedding model, for example `gemini-embedding-001` |
 | `OPENAI_BASE_URL` | No | OpenAI-compatible endpoint; defaults to the SDK endpoint if omitted |
 | `LOG_LEVEL` | No | Pino log level; defaults to `info` |
+| `DAILY_CRAWL_LIMIT` | No | Crawls per UTC day for the whole app; defaults to `200`, and `0` pauses crawling |
+| `DAILY_CHAT_LIMIT` | No | Questions per UTC day for the whole app; defaults to `1000`, and `0` pauses chat |
+| `TRUSTED_PROXY_COUNT` | No | Proxies in front of the app that add to `X-Forwarded-For`; defaults to `1` |
 
 `lib/openai.ts` fails explicitly when the three Gemini variables are missing. The application does not include a committed `.env.local.example`; create `.env.local` locally and never commit credentials.
 

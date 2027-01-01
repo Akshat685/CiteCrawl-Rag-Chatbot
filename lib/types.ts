@@ -47,7 +47,7 @@ export type RetrievalMatch = {
 };
 
 export type Source = {
-  /** Preserve the original citation number if an unsafe link was omitted. */
+  /** The number used in the answer. Lists can skip numbers that were not cited or had an unsafe link. */
   number?: number;
   url: string;
   title: string;

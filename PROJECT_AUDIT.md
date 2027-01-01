@@ -160,12 +160,12 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 |---|---|---|---|---|---|
 | SEC-1 (FIXED) | P0 | CONFIRMED | Server can be made to read private addresses (SSRF) | `lib/crawler.ts:131-155` | 4–6 h |
 | SEC-2 (FIXED) | P0 | CONFIRMED | A small hostile page freezes the server and multiplies AI cost | `lib/extract.ts:12-26` | 4 h |
-| SEC-3 | P1 | CONFIRMED | Rate limits share a counter, can be spoofed, and there is no spending cap | `lib/rate-limit.ts:19,42,82-88` | 4 h |
-| SEC-4 | P1 | CONFIRMED | Vulnerable packages, including ones that parse untrusted HTML | `package.json` | 2–4 h |
+| SEC-3 (FIXED) | P1 | CONFIRMED | Rate limits share a counter, can be spoofed, and there is no spending cap | `lib/rate-limit.ts:19,42,82-88` | 4 h |
+| SEC-4 (FIXED) | P1 | CONFIRMED | Vulnerable packages, including ones that parse untrusted HTML | `package.json` | 2–4 h |
 | BUG-1 (FIXED) | P1 | CONFIRMED | Prices, code, short list items and definitions are dropped | `lib/extract.ts:16-19` | with SEC-2 |
 | BUG-2 (FIXED) | P1 | CONFIRMED | Whole pages are deleted because of harmless class names | `lib/extract.ts:36` | with SEC-2 |
 | BUG-3 | P1 | CONFIRMED | Sites that redirect to another hostname fail, such as `example.com` to `www.example.com` | `lib/crawler.ts:155` | 2 h |
-| BUG-4 | P1 | CONFIRMED | Correct answers lose all their sources | `app/api/chat/route.ts:196-209` | 2–3 h |
+| BUG-4 (FIXED) | P1 | CONFIRMED | Correct answers lose all their sources | `app/api/chat/route.ts:196-209` | 2–3 h |
 | REL-1 | P1 | CONFIRMED | A crawl has no total time or size limit and cannot be stopped | `lib/crawler.ts:33-42,101,168` | 4 h |
 | REL-2 | P1 | CONFIRMED (loss on restart, growth) / LIKELY (Vercel) | Indexes live only in memory and never expire | `lib/vector-store.ts:8-24` | 1–2 days |
 | PRIV-1 | P1 | CONFIRMED | No privacy notice, while questions go to Google and analytics run | `app/header.tsx:61`, `app/layout.tsx` | 3 h |
@@ -282,6 +282,8 @@ Also cap pages at 2 MB, 200,000 characters per page, and about 200 chunks per cr
 
 ### SEC-3. Rate limits do not protect you
 
+> **Status: FIXED, not committed.** Crawl and chat have separate counters. The IP is the entry added by your proxy (`TRUSTED_PROXY_COUNT`), not the one the visitor sends. Daily caps of 200 crawls and 1,000 questions apply to everyone together. Remaining limits: counters live in memory and reset on restart, and with no proxy in front an IP can still be faked, so a Google budget alert or quota is still needed. The text below describes the code before the fix.
+
 **Proof**
 - Both limiters use one `store` keyed only by IP. In the running app, 5 chat requests followed by 1 crawl gave **429** for the crawl.
 - 7 crawls from one IP: two were blocked. 7 crawls with a different `x-forwarded-for` each time: **none** were blocked.
@@ -302,6 +304,8 @@ Trust `x-forwarded-for` only behind a proxy you control. Add a global daily limi
 **Test.** 20 chats then 1 crawl from the same IP must allow the crawl. Exceeding the global limit must return 429 for every IP.
 
 ### SEC-4. Vulnerable packages
+
+> **Status: FIXED, not committed.** `npm audit` reports 0 issues, including development packages. Next.js is now 16.5.3, `openai` 7 and `zod` 4. Cheerio and the unused `@google/genai` were removed. The text below describes the packages before the fix.
 
 **Proof.** `npm audit --omit=dev` reports 18 issues. What matters here:
 
@@ -353,6 +357,8 @@ if (bare(finalHost) === bare(hostname)) hostname = finalHost; // and reload robo
 **Test.** A mock site that redirects from the bare name to `www` must index its pages; a redirect to an unrelated host must still be refused.
 
 ### BUG-4. Correct answers lose their sources
+
+> **Status: FIXED, not committed.** `lib/grounding.ts` lists the pages an answer cites. The phrases are used only when an answer cites nothing. The eval now uses the same prompt as the chat, which fixes that part of AI-3. The text below describes the code before the fix.
 
 **Proof.** The answer "Single sign-on is not available on the free plan, but the Team plan includes it [Source 1]." came back with `"sources":[]`. Screenshot `audit-screenshots/false-not-found-1280.png` shows plain `[Source 1]` text and no source list. The phrases "not available", "not provided", "not mention" and others trigger this.
 

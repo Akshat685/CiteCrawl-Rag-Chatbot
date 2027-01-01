@@ -5,7 +5,7 @@ import { crawlSite, DEFAULT_CRAWL_CONFIG } from "@/lib/crawler";
 import { embedTexts } from "@/lib/embeddings";
 import { createLogger } from "@/lib/logger";
 import { BlockedAddressError } from "@/lib/public-fetch";
-import { crawlLimiter, getClientIp } from "@/lib/rate-limit";
+import { crawlLimiter, dailyCrawlLimiter, getClientIp, type LimitResult } from "@/lib/rate-limit";
 import type { IndexedChunk, SiteIndex } from "@/lib/types";
 import { vectorStore } from "@/lib/vector-store";
 
@@ -20,7 +20,7 @@ const MAX_CHUNKS = 200;
 // ── Input validation schema ────────────────────────────────────
 const CrawlRequestSchema = z.object({
   url: z
-    .string({ required_error: "URL is required." })
+    .string({ error: "URL is required." })
     .trim()
     .min(1, "URL is required.")
     .url("Please enter a valid URL."),
@@ -40,6 +40,14 @@ const CrawlRequestSchema = z.object({
     .default(DEFAULT_CRAWL_CONFIG.maxDepth)
 });
 
+function dailyLimitResponse(result: Extract<LimitResult, { allowed: false }>) {
+  log.error("Daily crawl limit reached");
+  return NextResponse.json(
+    { error: "CiteCrawl has reached its daily limit for crawls. Please try again tomorrow." },
+    { status: 429, headers: { "Retry-After": String(result.retryAfterSeconds) } }
+  );
+}
+
 export async function POST(request: NextRequest) {
   const startTime = Date.now();
 
@@ -51,12 +59,12 @@ export async function POST(request: NextRequest) {
     log.warn({ clientIp }, "Rate limited");
     return NextResponse.json(
       {
-        error: `Too many crawl requests. Please wait ${Math.ceil((rateLimitResult.retryAfterMs ?? 10000) / 1000)} seconds before trying again.`
+        error: `Too many crawl requests. Please wait ${rateLimitResult.retryAfterSeconds} seconds before trying again.`
       },
       {
         status: 429,
         headers: {
-          "Retry-After": String(Math.ceil((rateLimitResult.retryAfterMs ?? 10000) / 1000))
+          "Retry-After": String(rateLimitResult.retryAfterSeconds)
         }
       }
     );
@@ -68,7 +76,7 @@ export async function POST(request: NextRequest) {
     const parseResult = CrawlRequestSchema.safeParse(rawBody);
 
     if (!parseResult.success) {
-      const firstError = parseResult.error.errors[0];
+      const firstError = parseResult.error.issues[0];
       log.warn({ error: firstError?.message }, "Invalid crawl request");
       return NextResponse.json(
         { error: firstError?.message ?? "Invalid request." },
@@ -78,6 +86,10 @@ export async function POST(request: NextRequest) {
 
     const { url, maxPages, maxDepth } = parseResult.data;
     log.info({ url, maxPages, maxDepth, clientIp }, "Crawl started");
+
+    // Do not crawl someone's site when the result could not be indexed.
+    const dailyCheck = dailyCrawlLimiter.check();
+    if (!dailyCheck.allowed) return dailyLimitResponse(dailyCheck);
 
     // ── Crawl ────────────────────────────────────────────────────
     const crawlStart = Date.now();
@@ -106,6 +118,9 @@ export async function POST(request: NextRequest) {
     }
 
     // ── Embed & index ────────────────────────────────────────────
+    const dailyUse = dailyCrawlLimiter.consume();
+    if (!dailyUse.allowed) return dailyLimitResponse(dailyUse);
+
     const embedStart = Date.now();
     const embeddings = await embedTexts(chunks.map((chunk) => chunk.text));
     const embedDurationMs = Date.now() - embedStart;
