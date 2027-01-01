@@ -19,6 +19,8 @@ export type CrawlOutput = {
   pages: CrawledPage[];
   errors: string[];
   warnings: string[];
+  /** Hostname of the other site, when the entered URL redirects away from its own. */
+  redirectedTo?: string;
 };
 
 export type TextChunk = {

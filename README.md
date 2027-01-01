@@ -7,7 +7,7 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 ## What it does
 
 - Crawls up to **10 pages** by default, with a maximum depth of **2**.
-- Stays on the starting hostname and normalizes URLs to avoid duplicate requests.
+- Stays on the starting hostname, following a switch between `example.com` and `www.example.com`, and normalizes URLs to avoid duplicate requests.
 - Reads `robots.txt` and applies the site's crawl delay, never using less than the default **700 ms** delay.
 - Fetches HTML only, with a **12-second** page timeout.
 - Removes common boilerplate such as navigation, footers, forms, ads, cookie banners, and social-sharing elements.

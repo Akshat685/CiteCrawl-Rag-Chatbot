@@ -164,7 +164,7 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 | SEC-4 (FIXED) | P1 | CONFIRMED | Vulnerable packages, including ones that parse untrusted HTML | `package.json` | 2–4 h |
 | BUG-1 (FIXED) | P1 | CONFIRMED | Prices, code, short list items and definitions are dropped | `lib/extract.ts:16-19` | with SEC-2 |
 | BUG-2 (FIXED) | P1 | CONFIRMED | Whole pages are deleted because of harmless class names | `lib/extract.ts:36` | with SEC-2 |
-| BUG-3 | P1 | CONFIRMED | Sites that redirect to another hostname fail, such as `example.com` to `www.example.com` | `lib/crawler.ts:155` | 2 h |
+| BUG-3 (FIXED) | P1 | CONFIRMED | Sites that redirect to another hostname fail, such as `example.com` to `www.example.com` | `lib/crawler.ts:155` | 2 h |
 | BUG-4 (FIXED) | P1 | CONFIRMED | Correct answers lose all their sources | `app/api/chat/route.ts:196-209` | 2–3 h |
 | REL-1 | P1 | CONFIRMED | A crawl has no total time or size limit and cannot be stopped | `lib/crawler.ts:33-42,101,168` | 4 h |
 | REL-2 | P1 | CONFIRMED (loss on restart, growth) / LIKELY (Vercel) | Indexes live only in memory and never expire | `lib/vector-store.ts:8-24` | 1–2 days |
@@ -341,6 +341,8 @@ Trust `x-forwarded-for` only behind a proxy you control. Add a global daily limi
 **Fix and test.** The `NOISE` pattern above matches whole words only and never removes `body`, `main` or `article`. In testing it kept content in `download-section`, `modal-open` and `thread-body`, and still removed a cookie banner. Add those cases as unit tests.
 
 ### BUG-3. Redirects to another hostname fail
+
+> **Status: FIXED, not committed.** A switch between `example.com` and `www.example.com` is followed, using the new host's `robots.txt`. A redirect to an unrelated site is still refused, and the user is told where it leads. The text below describes the code before the fix.
 
 **Proof.** A start URL that redirected to a different hostname returned **422** with "Skipped redirected out-of-scope URL". Hostnames must match exactly (`crawler.ts:75-81,155`), so `example.com` to `www.example.com` takes the same path.
 

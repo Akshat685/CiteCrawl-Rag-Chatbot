@@ -109,7 +109,9 @@ export async function POST(request: NextRequest) {
       log.warn({ url }, "Crawl produced zero chunks");
       return NextResponse.json(
         {
-          error: "Crawl completed, but no useful text chunks were found.",
+          error: crawl.redirectedTo
+            ? `That address redirects to another site, ${crawl.redirectedTo}. Enter that address to crawl it.`
+            : "Crawl completed, but no useful text chunks were found.",
           warnings: crawl.warnings,
           errors: crawl.errors
         },

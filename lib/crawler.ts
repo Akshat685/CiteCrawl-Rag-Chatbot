@@ -90,17 +90,26 @@ function sameHostname(candidateUrl: string, hostname: string): boolean {
   }
 }
 
+const withoutWww = (hostname: string) => hostname.replace(/^www\./, "");
+
+/** Many sites link to both example.com and www.example.com. Use one form so pages are not read twice. */
+function useSiteHostname(url: string, hostname: string): string {
+  const parsed = new URL(url);
+  if (withoutWww(parsed.hostname) === withoutWww(hostname)) parsed.hostname = hostname;
+  return parsed.toString();
+}
+
 export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig> = {}): Promise<CrawlOutput> {
   const config = { ...DEFAULT_CRAWL_CONFIG, ...overrides };
-  const rootUrl = normalizeUrl(inputUrl);
+  let rootUrl = normalizeUrl(inputUrl);
 
   if (!rootUrl) {
     throw new Error("Please enter a valid http(s) URL.");
   }
 
   const root = new URL(rootUrl);
-  const hostname = root.hostname;
-  const robots = await loadRobotsPolicy(root.origin, config.userAgent);
+  let hostname = root.hostname;
+  let robots = await loadRobotsPolicy(root.origin, config.userAgent);
   const warnings = [...robots.warnings];
   const errors: string[] = [];
   const pages: CrawledPage[] = [];
@@ -108,9 +117,9 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
   const queued = new Set<string>([rootUrl]);
   const queue: Array<{ url: string; depth: number }> = [{ url: rootUrl, depth: 0 }];
 
-  const effectiveDelayMs = Math.max(config.requestDelayMs, robots.crawlDelayMs ?? 0);
   let lastRequestAt = 0;
   let requestedPages = 0;
+  let redirectedTo: string | undefined;
 
   while (queue.length > 0 && requestedPages < config.maxPages) {
     const current = queue.shift();
@@ -131,6 +140,7 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
 
     requestedPages += 1;
 
+    const effectiveDelayMs = Math.max(config.requestDelayMs, robots.crawlDelayMs ?? 0);
     const sinceLastRequest = Date.now() - lastRequestAt;
     if (lastRequestAt > 0 && sinceLastRequest < effectiveDelayMs) {
       await sleep(effectiveDelayMs - sinceLastRequest);
@@ -164,9 +174,30 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
       continue;
     }
 
+    // The entered address may switch between example.com and www.example.com. Crawl where it leads.
+    if (finalUrl && current.depth === 0 && !sameHostname(finalUrl, hostname)) {
+      const final = new URL(finalUrl);
+      if (withoutWww(final.hostname) === withoutWww(hostname)) {
+        rootUrl = finalUrl;
+        hostname = final.hostname;
+        robots = await loadRobotsPolicy(final.origin, config.userAgent);
+        warnings.push(...robots.warnings);
+      } else {
+        redirectedTo = final.hostname;
+      }
+    }
+
     if (!finalUrl || !sameHostname(finalUrl, hostname)) {
       warnings.push(`Skipped redirected out-of-scope URL from ${current.url}`);
       continue;
+    }
+
+    if (finalUrl !== current.url) {
+      if (visited.has(finalUrl)) continue;
+      if (!robots.isAllowed(finalUrl)) {
+        warnings.push(`Skipped by robots.txt: ${finalUrl}`);
+        continue;
+      }
     }
 
     visited.add(finalUrl);
@@ -207,7 +238,8 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
     }
 
     for (const href of extracted.links) {
-      const nextUrl = normalizeUrl(href, finalUrl);
+      const linkedUrl = normalizeUrl(href, finalUrl);
+      const nextUrl = linkedUrl && useSiteHostname(linkedUrl, hostname);
       if (!nextUrl || queued.has(nextUrl) || visited.has(nextUrl)) {
         continue;
       }
@@ -221,5 +253,5 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
     }
   }
 
-  return { rootUrl, pages, errors, warnings };
+  return { rootUrl, pages, errors, warnings, redirectedTo };
 }

@@ -153,7 +153,7 @@ For each entry it:
 1. checks depth, hostname, visited state, and robots permission;
 2. waits for the effective polite delay;
 3. fetches with a 12-second abort timeout and follows redirects;
-4. rejects failed responses and redirects outside the original hostname;
+4. rejects failed responses, redirects outside the original hostname, and redirects to pages that `robots.txt` blocks or that were already read. The first page may switch between `example.com` and `www.example.com`; the crawl then continues on that hostname with its own `robots.txt`;
 5. accepts only HTML or XHTML content types;
 6. extracts text and links;
 7. saves pages with at least 80 words;
