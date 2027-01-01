@@ -1,4 +1,5 @@
 import robotsParser from "robots-parser";
+import { publicFetch } from "./public-fetch";
 
 export type RobotsPolicy = {
   isAllowed: (url: string) => boolean;
@@ -6,23 +7,12 @@ export type RobotsPolicy = {
   warnings: string[];
 };
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 export async function loadRobotsPolicy(origin: string, userAgent: string): Promise<RobotsPolicy> {
   const robotsUrl = new URL("/robots.txt", origin).toString();
   const warnings: string[] = [];
 
   try {
-    const response = await fetchWithTimeout(
+    const response = await publicFetch(
       robotsUrl,
       {
         headers: { "User-Agent": userAgent, Accept: "text/plain,*/*" },

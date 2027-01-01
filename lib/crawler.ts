@@ -1,4 +1,6 @@
+import type { Response } from "undici";
 import { extractPage } from "./extract";
+import { BlockedAddressError, publicFetch } from "./public-fetch";
 import { loadRobotsPolicy } from "./robots";
 import type { CrawlConfig, CrawlOutput, CrawledPage } from "./types";
 
@@ -10,6 +12,8 @@ export const DEFAULT_CRAWL_CONFIG: CrawlConfig = {
   minPageWords: 80,
   userAgent: "ChatWithWebsiteRAG/1.0 (+https://local.dev; respectful take-home crawler)"
 };
+
+const MAX_PAGE_BYTES = 2_000_000;
 
 const TRACKING_PARAMS = [
   "utm_source",
@@ -26,19 +30,25 @@ function wordCount(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Read at most MAX_PAGE_BYTES (after decompression) so one page cannot fill the server's memory. */
+async function readPage(response: Response): Promise<{ html: string; truncated: boolean }> {
+  const decoder = new TextDecoder();
+  let html = "";
+  let remaining = MAX_PAGE_BYTES;
+
+  for await (const chunk of response.body ?? []) {
+    const bytes: Uint8Array = chunk;
+    html += decoder.decode(bytes.subarray(0, remaining), { stream: true });
+    remaining -= bytes.length;
+    // Leaving the loop also cancels the rest of the download.
+    if (remaining < 0) return { html, truncated: true };
+  }
+
+  return { html: html + decoder.decode(), truncated: false };
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function normalizeUrl(rawUrl: string, baseUrl?: string): string | null {
@@ -128,7 +138,7 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
 
     let response: Response;
     try {
-      response = await fetchWithTimeout(
+      response = await publicFetch(
         current.url,
         {
           headers: {
@@ -141,6 +151,8 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
       );
       lastRequestAt = Date.now();
     } catch (error) {
+      // Tell the user when the site they entered is off limits. Later links are only reported.
+      if (error instanceof BlockedAddressError && current.depth === 0) throw error;
       const message = error instanceof Error ? error.message : "unknown error";
       errors.push(`Failed to fetch ${current.url}: ${message}`);
       continue;
@@ -165,8 +177,19 @@ export async function crawlSite(inputUrl: string, overrides: Partial<CrawlConfig
       continue;
     }
 
-    const html = await response.text();
-    const extracted = extractPage(html);
+    let page: { html: string; truncated: boolean };
+    try {
+      page = await readPage(response);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown error";
+      errors.push(`Failed to read ${finalUrl}: ${message}`);
+      continue;
+    }
+
+    if (page.truncated) {
+      warnings.push(`Read only the first ${MAX_PAGE_BYTES / 1_000_000} MB of ${finalUrl}`);
+    }
+    const extracted = extractPage(page.html);
 
     if (wordCount(extracted.text) >= config.minPageWords) {
       pages.push({

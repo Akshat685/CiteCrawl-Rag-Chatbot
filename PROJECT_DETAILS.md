@@ -56,7 +56,7 @@ A retrieval-augmented generation (RAG) web app: paste a website URL, it crawls a
 | TypeScript (strict) | ^5.7.2 | Type safety across client, server and shared types |
 | OpenAI SDK | ^4.77.0 | Client pointed at Gemini's OpenAI-compatible endpoint, for embeddings and chat |
 | Gemini API | models set by env vars | Embeddings and answer generation (docs example: `gemini-2.5-flash`, `gemini-embedding-001`) |
-| Cheerio | 1.0.0 | Server-side HTML parsing and text extraction |
+| htmlparser2 | ^12.0.0 | Streaming server-side HTML parsing and text extraction |
 | robots-parser | ^3.0.1 | Interpreting `robots.txt` |
 | Zod | ^3.25.76 | Validating API request bodies |
 | Pino | ^10.3.1 | Structured logging |
@@ -110,7 +110,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 2. `/api/crawl` applies the rate limit and validates the body with Zod.
 3. The crawler normalizes the URL and reads `robots.txt` (8 s timeout).
 4. It visits pages breadth-first, waiting between requests (12 s fetch timeout).
-5. Cheerio collects links, removes boilerplate and keeps the richest content container.
+5. The extractor reads the HTML once, collecting links and text, skipping boilerplate and preferring the `<main>` element.
 6. Text is split into 850-word chunks with 120 words of overlap. A trailing chunk under 80 words is dropped.
 7. Chunks are embedded in batches of 64, with a 2 s pause between batches.
 8. The index is saved in a `Map` on `globalThis` under the ID `hostname-timestamp`.

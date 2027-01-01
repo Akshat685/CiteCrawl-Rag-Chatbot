@@ -25,7 +25,7 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 - **Next.js 16** App Router with Node.js API routes
 - **React 18** and TypeScript
 - **Tailwind CSS** plus a custom dark glass/plasma design system
-- **Cheerio** for server-side HTML parsing
+- **htmlparser2** for streaming server-side HTML parsing
 - **robots-parser** for `robots.txt`
 - **OpenAI SDK** configured for Google's Gemini OpenAI-compatible endpoint
 - **In-memory vector store** using cosine similarity
@@ -137,7 +137,7 @@ URL
  │
  ├─ robots.txt policy
  ├─ bounded BFS crawler
- ├─ Cheerio extraction and boilerplate removal
+ ├─ streaming HTML extraction and boilerplate removal
  ├─ word-based chunking
  ├─ Gemini embeddings
  └─ globalThis-backed in-memory SiteIndex

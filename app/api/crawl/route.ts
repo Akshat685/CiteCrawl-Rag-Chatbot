@@ -4,6 +4,7 @@ import { chunkPages } from "@/lib/chunk";
 import { crawlSite, DEFAULT_CRAWL_CONFIG } from "@/lib/crawler";
 import { embedTexts } from "@/lib/embeddings";
 import { createLogger } from "@/lib/logger";
+import { BlockedAddressError } from "@/lib/public-fetch";
 import { crawlLimiter, getClientIp } from "@/lib/rate-limit";
 import type { IndexedChunk, SiteIndex } from "@/lib/types";
 import { vectorStore } from "@/lib/vector-store";
@@ -12,6 +13,9 @@ const log = createLogger("api/crawl");
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+// Every chunk is a paid embedding, so one crawl has a fixed maximum cost.
+const MAX_CHUNKS = 200;
 
 // ── Input validation schema ────────────────────────────────────
 const CrawlRequestSchema = z.object({
@@ -84,7 +88,11 @@ export async function POST(request: NextRequest) {
       "Crawl completed"
     );
 
-    const chunks = chunkPages(crawl.pages);
+    const allChunks = chunkPages(crawl.pages);
+    const chunks = allChunks.slice(0, MAX_CHUNKS);
+    if (allChunks.length > chunks.length) {
+      crawl.warnings.push(`This site has a lot of text. Only the first ${MAX_CHUNKS} of ${allChunks.length} passages were indexed.`);
+    }
     if (chunks.length === 0) {
       log.warn({ url }, "Crawl produced zero chunks");
       return NextResponse.json(
@@ -132,6 +140,11 @@ export async function POST(request: NextRequest) {
       warnings: crawl.warnings
     });
   } catch (error) {
+    if (error instanceof BlockedAddressError) {
+      log.warn({ clientIp }, "Blocked crawl of a non-public address");
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
     const raw = error instanceof Error ? error.message : String(error);
     log.error({ error: raw, durationMs: Date.now() - startTime }, "Crawl pipeline failed");
 

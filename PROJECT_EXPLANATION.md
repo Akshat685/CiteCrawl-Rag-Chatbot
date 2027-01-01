@@ -163,11 +163,11 @@ Fetch failures are recorded in `errors`; HTTP, robots, non-HTML, redirect, and l
 
 ### 4.5 Content extraction
 
-[`lib/extract.ts`](./lib/extract.ts) parses HTML with Cheerio. Links are collected before cleanup so navigation links remain available for discovery. The title is taken from `<title>`, then the first `<h1>`, then `"Untitled page"`.
+[`lib/extract.ts`](./lib/extract.ts) reads the HTML once as a stream with `htmlparser2` and adds each piece of text at most once. Links are collected everywhere, including menus, so they remain available for discovery. The title is taken from `<title>`, then the first `<h1>`, then `"Untitled page"`.
 
-The extractor removes scripts, styles, SVG/canvas content, forms, controls, navigation, footers, asides, hidden content, and elements whose IDs/classes/ARIA labels look like cookie notices, consent dialogs, newsletter forms, ads, promotions, or social sharing.
+The extractor skips scripts, styles, SVG/canvas content, form fields, navigation, footers, asides, hidden content, and elements whose IDs/classes/ARIA labels contain whole words such as cookie, consent, newsletter, ad, promo, or modal. It uses the text of the `<main>` element when that holds more than half of the page's text, and otherwise the whole page.
 
-It evaluates likely content containers (`main`, `article`, `[role='main']`, `#content`, `.content`, `.post`, `.page`, and `body`) and keeps the candidate with the most structured text. Structured text is collected from headings, paragraphs, list items, blockquotes, and table cells.
+Pages are untrusted, so reading is limited to 2 MB and 200,000 characters of text per page, 500 levels of nesting, and 200 chunks per crawl.
 
 This is intentionally heuristic. It is effective for ordinary server-rendered pages but does not execute JavaScript.
 
