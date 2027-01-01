@@ -60,7 +60,7 @@ export function Conversation({ index, onReplace }: {
     <>
       <div className="row">
         <h1>{new URL(index.rootUrl).hostname}</h1>
-        <button className="quiet" onClick={onReplace} disabled={pending}>
+        <button className="secondary" onClick={onReplace} disabled={pending}>
           <Icon name="plus" /> New crawl
         </button>
       </div>

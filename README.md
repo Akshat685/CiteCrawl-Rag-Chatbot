@@ -26,7 +26,7 @@ Enter a URL, crawl a bounded set of same-host pages, extract the readable conten
 
 - **Next.js 16** App Router with Node.js API routes
 - **React 18** and TypeScript
-- **Tailwind CSS** plus a custom dark glass/plasma design system
+- **Tailwind CSS** plus custom CSS files with design tokens, in light and dark themes
 - **htmlparser2** for streaming server-side HTML parsing
 - **robots-parser** for `robots.txt`
 - **OpenAI SDK** configured for Google's Gemini OpenAI-compatible endpoint
@@ -49,14 +49,13 @@ Install dependencies:
 npm install
 ```
 
-Create `.env.local` in the project root:
+Copy `.env.example` to `.env.local`, then add your Gemini API key:
 
-```env
-GEMINI_API_KEY=your-gemini-api-key
-GEMINI_API_KEY_MODEL=gemini-2.5-flash
-GEMINI_EMBEDDING_MODEL=gemini-embedding-001
-OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+```bash
+cp .env.example .env.local
 ```
+
+The example file lists every setting and its default.
 
 Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Keep `.env.local` private; environment files are ignored by Git and Docker build context.
 
@@ -251,4 +250,4 @@ docker compose down
 
 ## License
 
-No license file is currently included in the repository.
+This is a personal project without an open-source license. You may read the code, but ask before you reuse it.

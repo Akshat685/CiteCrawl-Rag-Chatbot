@@ -1,6 +1,7 @@
 @media (hover: hover) {
   .primary:not(:disabled):hover { background: var(--hover); }
-  .quiet:not(:disabled):hover { background: var(--tint); }
+  .quiet:not(:disabled):hover, .secondary:enabled:hover { background: var(--tint); }
+  .secondary:enabled:hover { border-color: var(--accent); }
   summary:hover, .sources a:hover { color: var(--focus); }
 }
 button:active:not(:disabled), .primary:active:not(:disabled) { box-shadow: inset 0 0 0 2px currentColor; }
@@ -23,6 +24,8 @@ button:active:not(:disabled), .primary:active:not(:disabled) { box-shadow: inset
   button, a, summary { transition: background-color var(--normal), color var(--normal), transform var(--fast) var(--ease); }
   button:active:not(:disabled), .primary:active:not(:disabled) { transform: translateY(1px); }
   .entry { transition: border-color var(--fast), box-shadow var(--normal); }
+  .secondary svg { transition: transform var(--normal) var(--ease); }
+  .secondary:enabled:hover svg { transform: rotate(90deg); }
   .primary svg { transition: transform var(--normal) var(--ease); }
   .primary:enabled:hover svg { transform: translateX(3px); }
   .intro h1, .intro > p, .intro .crawl { animation: arrive var(--reveal) var(--ease) backwards; }

@@ -40,6 +40,8 @@ button, .primary {
 button:disabled { cursor: default; background: var(--tint); color: var(--muted); box-shadow: none; }
 button[aria-busy=true] { cursor: progress; }
 .quiet { padding: 0 10px; }
+.secondary { flex: none; padding: 0 18px 0 14px; background: var(--card); border: 1px solid var(--edge); white-space: nowrap; }
+.secondary:enabled svg { color: var(--accent); }
 .masthead {
   padding: max(20px, env(safe-area-inset-top)) max(var(--gutter),env(safe-area-inset-right)) 20px max(var(--gutter),env(safe-area-inset-left));
   gap: 14px;

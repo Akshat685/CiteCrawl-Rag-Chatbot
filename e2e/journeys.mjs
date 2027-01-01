@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium, firefox, webkit } from "playwright";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -22,7 +23,8 @@ async function run(name) {
     const byName = name => page.getByRole("button",{name,exact:true});
     async function audit(state) {
       if (name !== "chromium") return;
-      await page.addScriptTag({path:require.resolve("axe-core/axe.min.js")});
+      // Not addScriptTag: the site's security policy blocks injected scripts.
+      await page.evaluate(readFileSync(require.resolve("axe-core/axe.min.js"),"utf8"));
       const violations = await page.evaluate(async ()=>(await window.axe.run()).violations.map(v=>[v.id,v.nodes.map(n=>n.target)]));
       assert.deepEqual(violations,[],state + " " + JSON.stringify(violations));
       console.log("axe passed",state);

@@ -171,7 +171,7 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 | PRIV-1 (FIXED) | P1 | CONFIRMED | No privacy notice, while questions go to Google and analytics run | `app/header.tsx:61`, `app/layout.tsx` | 3 h |
 | SEC-5 (FIXED) | P2 | CONFIRMED | Raw provider errors reach the browser | `api/chat/route.ts:220-224,242-251`, `api/crawl/route.ts:147` | 1 h |
 | SEC-6 (FIXED) | P2 | CONFIRMED | Guessable `siteId`, no ownership check | `api/crawl/route.ts:112` | 15 min |
-| SEC-7 | P2 | CONFIRMED | No Content-Security-Policy; `X-Powered-By` is exposed | `next.config.mjs` | 2 h |
+| SEC-7 (FIXED) | P2 | CONFIRMED | No Content-Security-Policy; `X-Powered-By` is exposed | `next.config.mjs` | 2 h |
 | SEC-8 (FIXED) | P2 | CONFIRMED | Missing `OPENAI_BASE_URL` sends the Gemini key to OpenAI | `lib/openai.ts:12-16` | 10 min |
 | AI-1 (FIXED) | P2 | CONFIRMED | 12 AI calls for one question during an outage; no answer length limit | `lib/retry.ts:20-35`, `lib/openai.ts:12` | 1 h |
 | AI-2 | P2 | CONFIRMED | The excerpt is the first 300 characters of a chunk, not the supporting text | `api/chat/route.ts:108-110` | 3 h |
@@ -183,7 +183,7 @@ Your dev server was using port 3000, so everything ran in a copy outside the pro
 | TEST-1 | P2 | CONFIRMED | Riskiest code has no tests | `__tests__/` | 1–2 days |
 | OPS-1 | P2 | CONFIRMED | No monitoring, alerts, real health check or dependency check in CI | `.github/workflows/pipeline.yml`, `docker-compose.yml` | 1 day |
 | CRAWL-1 (FIXED) | P2 | CONFIRMED | Placeholder bot identity; failed pages use up the page limit | `lib/crawler.ts:11,122` | 1 h |
-| DOC-1 | P2 | CONFIRMED | No `.env.example`, no licence, outdated docs | root | 2 h |
+| DOC-1 (FIXED) | P2 | CONFIRMED | No `.env.example`, no licence, outdated docs | root | 2 h |
 | UX-2 | P3 | CONFIRMED | Small visual issues | see section 4 | 3 h |
 | CODE-1 | P3 | CONFIRMED | Duplicate and unused code, misleading comments | see below | 3 h |
 
@@ -433,7 +433,7 @@ while (indexes.size >= 100) indexes.delete(indexes.keys().next().value!);
 
 - **SEC-5 (FIXED):** an upstream error containing `internal-proj-42 quota detail` was returned to the browser word for word. The UI hides it, but the network response does not. *Fix:* log the detail and return a fixed message.
 - **SEC-6:** `siteId` is a hostname plus a timestamp, and anyone with it can query that index. *Fix:* use `crypto.randomUUID()`.
-- **SEC-7:** *Fix:* add a Content-Security-Policy and HSTS, and set `poweredByHeader: false`.
+- **SEC-7 (FIXED):** *Fix:* add a Content-Security-Policy and HSTS, and set `poweredByHeader: false`.
 - **SEC-8 (FIXED):** with `OPENAI_BASE_URL` unset, the SDK uses OpenAI's address, so your Gemini key goes to the wrong company. *Fix:* default to the Gemini URL.
 - **AI-1 (FIXED):** one question during a simulated outage made **12** model calls over 12.2 s (SDK retries times app retries). No `max_tokens` is sent, and the SDK default timeout is 10 minutes. The retry check also matches any message containing "rate". *Fix:* set `maxRetries: 0` and `timeout: 30_000` on the client, set `max_tokens`, and check `error.status`.
 - **AI-2:** the screenshots show an excerpt that does not contain the cited fact. *Fix:* show the sentences most similar to the question, or smaller chunks.
@@ -445,7 +445,7 @@ while (indexes.size >= 100) indexes.delete(indexes.keys().next().value!);
 - **TEST-1:** untested: `crawlSite`, `robots.ts`, `extract.ts`, `rate-limit.ts`, `retry.ts`, and both API routes. SEC-3, BUG-1 and BUG-2 would have been caught by small tests. One existing test cannot fail in a useful way: "drops tiny trailing chunks" only checks for at least one chunk (`chunk.test.ts:42-49`).
 - **OPS-1:** the health check only loads the home page. *Fix:* add `/api/health`, error tracking, an alert on failed AI calls, and browser tests plus `npm audit --omit=dev --audit-level=high` in CI. Pin GitHub Actions to commit hashes.
 - **CRAWL-1 (FIXED):** the crawler introduces itself as `+https://local.dev; respectful take-home crawler`, so site owners cannot contact you. Failed and non-HTML pages count towards the 10-page limit. A `robots.txt` server error is treated as "allowed". *Fix:* use a real contact page, count only indexed pages with a separate request cap, and stop on `robots.txt` 5xx errors.
-- **DOC-1:** *Fix:* add `.env.example` and a licence, and update the two outdated documents.
+- **DOC-1 (FIXED; the owner chose not to add a licence):** *Fix:* add `.env.example` and a licence, and update the two outdated documents.
 
 ## P3: polish
 

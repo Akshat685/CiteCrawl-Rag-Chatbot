@@ -56,9 +56,10 @@ The browser never posts the full embedded index to `/api/chat`. The crawl route 
 
 ```text
 app/
-  layout.tsx                 Root layout, metadata, analytics, global background
-  page.tsx                   Client UI and crawl/chat state
-  globals.css                Tailwind directives and custom visual design system
+  layout.tsx                 Root layout, metadata and fonts
+  page.tsx                   Home page and crawl form
+  conversation.tsx           Chat screen
+  *.css                      Design tokens, shared parts, content and motion
   api/
     crawl/route.ts           Crawl, chunk, embed, and save endpoint
     chat/route.ts            Retrieval and streaming answer endpoint
@@ -86,10 +87,12 @@ __tests__/
   chunk.test.ts              Chunk sizes, overlap behavior, and metadata
   normalizeUrl.test.ts       URL validation and canonicalization
   vectorStore.test.ts        Cosine similarity and top-K retrieval
+  ...                        One file per area, such as limits, Redis and slow crawls
 
 Dockerfile                   Multi-stage standalone production image
 docker-compose.yml           Local production deployment
 next.config.mjs              Next.js output and security headers
+proxy.ts                     Content-Security-Policy with a new code for every page request
 package.json                 Scripts and dependencies
 vitest.config.ts             Vitest configuration
 ```
@@ -281,17 +284,17 @@ If streaming fails after the response starts, it emits a typed error event and c
 
 ## 6. Frontend behavior
 
-[`app/page.tsx`](./app/page.tsx) is the only client component. It manages:
+The interface is split into small files in `app/`:
 
-- URL and question inputs;
-- crawl and chat loading states;
-- crawl results and warnings;
-- `siteId`;
-- chat history;
-- SSE parsing and incremental assistant content;
-- source links and expandable excerpts.
+- `page.tsx`: the home page, crawl form, progress and Cancel button;
+- `conversation.tsx`: the chat, crawl warnings and question box;
+- `answer.tsx`: answer formatting, citation links and sources;
+- `api-client.ts`: requests, streamed events and error messages;
+- `header.tsx`: the guide, theme switch and Vercel Analytics;
+- `waiting.tsx`: waiting text with a running timer;
+- `privacy/page.tsx`: the privacy page.
 
-Starting a new crawl clears the previous result, site ID, errors, and messages. The chat form becomes available after a successful crawl response, even when the crawl contains warnings. The UI shows:
+A successful new crawl replaces the previous site and conversation. A failed or cancelled one keeps them. The chat form becomes available after a successful crawl response, even when the crawl contains warnings. The UI shows:
 
 - page count;
 - chunk count;
@@ -301,7 +304,7 @@ Starting a new crawl clears the previous result, site ID, errors, and messages. 
 - source links opening in a new tab;
 - expandable retrieved excerpts.
 
-[`app/layout.tsx`](./app/layout.tsx) supplies metadata, the animated background, and Vercel Analytics. [`app/globals.css`](./app/globals.css) defines the dark glassmorphism cards, plasma background, responsive controls, chat bubbles, animations, and accessibility-focused states.
+[`app/layout.tsx`](./app/layout.tsx) supplies metadata, fonts and the header. The design uses warm paper colours, serif headings and a valley illustration, with light and dark themes. [`app/tokens.css`](./app/tokens.css) holds the colours and sizes, `shell.css` the shared buttons, header and dialogs, `globals.css` the page content, and `motion.css` the animations.
 
 ## 7. Configuration and operations
 

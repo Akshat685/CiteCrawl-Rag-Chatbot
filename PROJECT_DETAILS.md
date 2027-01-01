@@ -174,6 +174,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 - Zod validation and a question length limit
 - Separate per-IP limits: 5 crawls and 20 chats per 60 s, with `Retry-After`
 - App-wide daily caps: 200 crawls and 1,000 questions by default
+- Content-Security-Policy with a new code for every page request, and HSTS
 - Headers: `X-Frame-Options: DENY`, `nosniff`, referrer policy, permissions policy
 - HTTP(S) only; credentialed links rejected in the browser; `noopener noreferrer`
 - No raw HTML rendering of answers
@@ -184,8 +185,7 @@ Browser ──POST /api/chat───► look up siteId → embed question → t
 1. **Limits are weaker without Redis**, because each server counts alone. Without a proxy, a client can fake its IP address, leaving only the daily caps.
 2. **Provider error text can reach the browser** in 500 responses and stream error events. The UI hides it, but it is visible in network traffic.
 3. **No authentication.** Anyone who has an index's random ID can ask about that site.
-4. **No Content-Security-Policy** header.
-5. **Prompt injection:** crawled text goes into the model prompt with no filtering.
+4. **Prompt injection:** crawled text goes into the model prompt with no filtering.
 
 ## 10. Performance and measurable numbers
 
@@ -261,7 +261,7 @@ Three-stage build on `node:22-alpine`, port 3000, health check, restarts unless 
 **Hosting:** a local `.vercel` folder shows the project is linked to a Vercel project named `webcrawl`. Live URL: Not found.
 
 **Repository:** https://github.com/Akshat685/CiteCrawl-Rag-Chatbot
-**License:** Not found.
+**License:** None. This is a personal project, so all rights are reserved.
 
 ## 12. Current limits and improvements
 
@@ -275,4 +275,3 @@ Three-stage build on `node:22-alpine`, port 3000, health check, restarts unless 
 | When an answer cites nothing, "not found" is detected by phrase matching | Have the model return a structured answered/not-answered flag |
 | The eval has one example question and checks only the source URL | Larger labeled set with faithfulness and latency measures |
 | No follow-up memory or multi-site management in the UI | Send recent turns; let users switch sites |
-| `README.md` and `PROJECT_EXPLANATION.md` still describe the earlier dark glass design | Update the docs |
