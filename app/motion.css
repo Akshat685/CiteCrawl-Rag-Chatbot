@@ -5,7 +5,12 @@
 }
 button:active:not(:disabled), .primary:active:not(:disabled) { box-shadow: inset 0 0 0 2px currentColor; }
 .answer-tools { color: var(--muted); }
-.streaming::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: middle; background: var(--accent); }
+.streaming::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: middle; background: var(--accent); animation: pulse 1.1s ease-in-out infinite alternate; }
+.timer { margin-left: 8px; font-variant-numeric: tabular-nums; opacity: .8; }
+
+/* Always turns, even with animations off: it is small, and a still circle looks stuck. */
+.spinner { animation: spin 1.2s linear infinite; }
+@keyframes pulse { to { opacity: .2; } }
 
 @keyframes arrive {
   from { opacity: .35; transform: translateY(7px); }
@@ -20,7 +25,6 @@ button:active:not(:disabled), .primary:active:not(:disabled) { box-shadow: inset
   .entry { transition: border-color var(--fast), box-shadow var(--normal); }
   .primary svg { transition: transform var(--normal) var(--ease); }
   .primary:enabled:hover svg { transform: translateX(3px); }
-  .spinner { animation: spin .9s linear infinite; }
   .intro h1, .intro > p, .intro .crawl { animation: arrive var(--reveal) var(--ease) backwards; }
   .intro > p { animation-delay: var(--step); }
   .intro .crawl { animation-delay: calc(2 * var(--step)); }

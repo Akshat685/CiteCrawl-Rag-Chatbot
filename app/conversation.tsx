@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import type { ChatApiResponse, CrawlApiResponse } from "@/lib/types";
 import { ask, failure } from "./api-client";
 import { Icon } from "./icons";
+import { Waiting } from "./waiting";
 
 type Exchange = ChatApiResponse & { question: string; error?: string };
 const Answer = dynamic(() => import("./answer"), {
@@ -112,7 +113,9 @@ const ExchangeView = memo(function ExchangeView({ turn, streaming }: { turn: Exc
         {turn.answer && !streaming && !turn.error && <CopyAnswer text={turn.answer} />}
       </div>
       <div className={streaming ? "answer streaming" : "answer"}>
-        {turn.answer ? <Answer text={turn.answer} sources={turn.sources} /> : streaming && "Reading passages…"}
+        {turn.answer
+          ? <Answer text={turn.answer} sources={turn.sources} />
+          : streaming && <Waiting text="Reading passages…" slowText="Still working on your answer…" />}
       </div>
       {turn.error && <p className="notice" role="alert">{turn.error}</p>}
       {turn.sources.length > 0 && (

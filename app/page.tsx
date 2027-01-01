@@ -5,6 +5,7 @@ import type { CrawlApiResponse } from "@/lib/types";
 import { failure, indexSite, webUrl } from "./api-client";
 import { Conversation } from "./conversation";
 import { Icon } from "./icons";
+import { Waiting } from "./waiting";
 
 export default function HomePage() {
   const [index, setIndex] = useState<CrawlApiResponse | null>(null);
@@ -128,7 +129,11 @@ function CrawlForm({ initial = "", onIndexed }: {
         <span><Icon name="layers" size={16} />Depth 2</span>
         <span><Icon name="clock" size={16} />Polite crawling</span>
       </div>
-      {pending && <p className="notice" role="status">Reading pages and indexing passages…</p>}
+      {pending && (
+        <p className="notice" role="status">
+          <Waiting text="Reading pages and indexing passages…" slowText="Still working. Some sites take a minute or more…" />
+        </p>
+      )}
     </form>
   );
 }
